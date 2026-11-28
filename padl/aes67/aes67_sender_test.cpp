@@ -1346,6 +1346,9 @@ TEST(aes67_sender, a_gathering_packet_ports_missing_frames_are_counted_lost)
     transport.frame_lost = 18;
     sender.tick(base + 191, 0);
     EXPECT_EQ(sender.counters().lost, uint64_t{18});
+    EXPECT_EQ(sender.lost_elsewhere(), uint64_t{18});  // all of it the port's
+    sender.reset_counters();
+    EXPECT_TRUE(sender.counters().lost == 0 && sender.lost_elsewhere() == 0);
 }
 
 // A packet port is told the send offset at the sender's first tick that sends, and again only when it changes

@@ -611,6 +611,7 @@ void Sender::count_port_lost(SendProgress const& progress) noexcept
         return;  // behind the last reading: nothing new
     }
     counters_.lost += found;
+    lost_elsewhere_ += found;
     port_lost_ = progress;
 }
 
