@@ -213,6 +213,9 @@ class Sender
     /// The part of counters().lost found where the packets are sent rather than in the provider's frames: a frame port's
     /// or a gathering packet port's missing frames (SendProgress::lost). The ticking thread.
     [[nodiscard]] auto lost_elsewhere() const noexcept -> uint64_t { return lost_elsewhere_; }
+    /// Whether its port sends the packets rendered for it now (SendPort::sends_rendered()); true with none. The ticking
+    /// thread.
+    [[nodiscard]] auto sends_rendered() const noexcept -> bool { return port_ == nullptr || port_->sends_rendered(); }
     /// Why the transport refused the last configure(), or why it cannot send (Transport::send_error(), else a frame
     /// port's FrameSend::error(), seen by the last tick), for State::error.
     [[nodiscard]] auto error() const noexcept -> std::error_code { return error_; }

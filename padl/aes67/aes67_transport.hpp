@@ -282,6 +282,9 @@ class SendPort
     /// The sender's send offset (Sender::set_send_offset()), told at its first tick and at each change: a packet is due
     /// once its last frame is `frames` behind now. The ticking thread, which never waits for it. Default: nothing.
     virtual void set_send_offset(uint32_t const frames) noexcept { (void)frames; }
+    /// Whether the packets it sends now are those rendered for it, not gathered elsewhere (false while it gathers): a
+    /// data plane that stops feeding a routed sender feeds it again while it does. The ticking thread. Default: true.
+    [[nodiscard]] virtual auto sends_rendered() const noexcept -> bool { return true; }
 };
 
 /// Where a sender's packets go and how they are marked.
