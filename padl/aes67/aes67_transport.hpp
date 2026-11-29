@@ -285,6 +285,9 @@ class SendPort
     /// Whether the packets it sends now are those rendered for it, not gathered elsewhere (false while it gathers): a
     /// data plane that stops feeding a routed sender feeds it again while it does. The ticking thread. Default: true.
     [[nodiscard]] virtual auto sends_rendered() const noexcept -> bool { return true; }
+    /// The send offset its packets leave at when that is not its sender's (a packet port whose packets another device
+    /// gathers at its own); nullopt (the default): its sender's. Any thread; a plain read.
+    [[nodiscard]] virtual auto send_offset_in_force() const noexcept -> std::optional<uint32_t> { return std::nullopt; }
 };
 
 /// Where a sender's packets go and how they are marked.

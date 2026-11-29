@@ -54,6 +54,9 @@ class Sender
     /// behind now. Default: default_send_offset(). Any thread, real-time safe; the next tick adopts it.
     void set_send_offset(uint32_t const frames) noexcept { send_offset_.store(frames, std::memory_order_relaxed); }
     [[nodiscard]] auto send_offset() const noexcept -> uint32_t { return send_offset_.load(std::memory_order_relaxed); }
+    /// The send offset its packets leave at while its port names one (SendPort::send_offset_in_force(): another device
+    /// gathers them at its own); nullopt: send_offset()'s. Not while it is being configured.
+    [[nodiscard]] auto send_offset_in_force() const noexcept -> std::optional<uint32_t>;
     /// One 125 us tick, rounded up (6 frames at 48 kHz): for a provider whose frames are there by their index.
     [[nodiscard]] static constexpr auto default_send_offset(StreamFormat const& format) noexcept -> uint32_t
     {

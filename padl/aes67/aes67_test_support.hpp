@@ -227,6 +227,8 @@ class LoopTransport final : public Transport
         {
             return transport.gathered.empty() ? SendProgress{} : SendProgress{.ssrc = 1, .lost = transport.frame_lost};
         }
+        /// The transport's in_force: a send offset its packets leave at, set as a gathering card's would be.
+        [[nodiscard]] auto send_offset_in_force() const noexcept -> std::optional<uint32_t> override { return transport.in_force; }
         /// The tag recorded in vlan; refused, as a socket refuses it, under refuse_tag.
         auto set_vlan(std::optional<statusbar::ieee::VlanTag> const& vlan) noexcept -> statusbar::Status override
         {
@@ -601,6 +603,7 @@ class LoopTransport final : public Transport
     bool packet_gather{false};                                ///< a Tx's gather_from() accepts routes
     std::vector<FrameRoute> gathered;                         ///< the routes a Tx gathers from
     std::vector<uint32_t> send_offsets;                       ///< every send offset a Tx was told
+    std::optional<uint32_t> in_force;                         ///< a Tx's send_offset_in_force()
     bool every_tick{false};                                   ///< drain_every_tick()
     bool refuse_tag{false};                                   ///< set_vlan() refuses a tag, as a socket does
     std::optional<statusbar::ieee::VlanTag> vlan;             ///< the open port's tag

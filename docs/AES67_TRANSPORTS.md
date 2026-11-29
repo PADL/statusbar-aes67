@@ -67,6 +67,12 @@ its `FrameSend` (both null for a packet port, and constant for the port's life).
   is published as not yet sent. A port that refused or stopped the run and will not try it
   again unasked says why in `error()`, a plain read the tick makes; the sender is in
   `State::error` with it, as with `Transport::send_error()`, until it clears.
+- A packet port may instead gather its packets' channels from frames other ports of its device
+  hold (`gather_from()`, `FrameReceive::location()`), keeping the sequence and timing its
+  sender gives each packet; `progress()` reports what it sent and found missing,
+  `sends_rendered()` whether it sends the payloads rendered for it now, and
+  `send_offset_in_force()` the send offset its packets leave at
+  ([AES67_SENDER.md](AES67_SENDER.md)).
 - Both are called on the real-time thread and neither may block or make a system call there.
   `start()`, `stop()`, `set_send_offset()` and `set_offset()` only record the change: the
   implementation publishes it (through `itc`) to a thread off the tick, which applies it to

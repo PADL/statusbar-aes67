@@ -152,6 +152,11 @@ void Sender::become_ready() noexcept
     error_.clear();
 }
 
+auto Sender::send_offset_in_force() const noexcept -> std::optional<uint32_t>
+{
+    return port_ != nullptr ? port_->send_offset_in_force() : std::nullopt;
+}
+
 void Sender::clear() noexcept
 {  // NOLINT(statusbar-block-statements): the port and its run, reset together
     port_.reset();

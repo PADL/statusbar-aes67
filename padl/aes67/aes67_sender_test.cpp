@@ -136,6 +136,21 @@ TEST(aes67_sender, a_packet_departs_at_the_time_of_the_tick_that_sends_it)
     EXPECT_TRUE(transport.departures.size() >= 5 && transport.departures.back() == T0 + 6'250'000);
 }
 
+// A port whose packets another device gathers names the send offset they leave at; else the sender's own is in force
+TEST(aes67_sender, the_send_offset_in_force_is_its_ports_while_it_names_one)
+{
+    LoopTransport transport;
+    PatternSource source{6};
+    Sender sender{STEREO_L24, source.provider(), transport, "Test"};
+    EXPECT_FALSE(sender.send_offset_in_force().has_value());  // no port yet
+    EXPECT_TRUE(sender.configure(Destination{.address = IPv4Address{239, 69, 1, 2}, .port = 5004, .payload_type = 98}));
+    EXPECT_FALSE(sender.send_offset_in_force().has_value());  // its own, send_offset()
+    transport.in_force = 0U;
+    EXPECT_TRUE(sender.send_offset_in_force() == std::optional<uint32_t>{0} && sender.send_offset() == 6);
+    transport.in_force.reset();
+    EXPECT_FALSE(sender.send_offset_in_force().has_value());
+}
+
 TEST(aes67_sender, writes_sdp_that_parses_back)
 {
     LoopTransport transport;
