@@ -98,6 +98,7 @@ void Sender::adopt_port(std::unique_ptr<SendPort> port) noexcept
 {
     port_ = std::move(port);
     frames_ = port_->frames();
+    port_send_offset_ = UINT32_MAX;  // told at its first tick
     schedule_.set_start_lead(frames_ != nullptr ? frames_->start_lead_frames() : 0);
 }
 
@@ -151,13 +152,34 @@ void Sender::become_ready() noexcept
     error_.clear();
 }
 
+auto Sender::send_offset_in_force() const noexcept -> std::optional<uint32_t>
+{
+    return port_ != nullptr ? port_->send_offset_in_force() : std::nullopt;
+}
+
 void Sender::clear() noexcept
 {  // NOLINT(statusbar-block-statements): the port and its run, reset together
     port_.reset();
     frames_ = nullptr;
+    gathered_.store(false, std::memory_order_relaxed);
     run_started_ = false;
     schedule_.stop();
     state_ = State::idle;
+}
+
+auto Sender::gather_from(std::span<FrameRoute const> const routes) -> statusbar::Status
+{
+    if (port_ == nullptr) {
+        return routes.empty() ? statusbar::success() : statusbar::failure(std::errc::not_connected);
+    }
+    if (frames_ != nullptr) {
+        return frames_->gather_from(routes);
+    }
+    auto gathered = port_->gather_from(routes);
+    if (gathered && !routes.empty()) {
+        gathered_.store(true, std::memory_order_relaxed);  // its lost read at each flush from here
+    }
+    return gathered;
 }
 
 void Sender::continue_from(Sender const& previous)
@@ -355,7 +377,17 @@ void Sender::tick(uint64_t const now_index, uint64_t const tick_ns) noexcept
         return;
     }
     if (auto const newest = newest_due(now_index)) {
+        tell_send_offset();
         send_until(*newest);
+    }
+}
+
+void Sender::tell_send_offset() noexcept
+{
+    uint32_t const send_offset = send_offset_.load(std::memory_order_relaxed);
+    if (send_offset != port_send_offset_) [[unlikely]] {
+        port_send_offset_ = send_offset;
+        port_->set_send_offset(send_offset);
     }
 }
 
@@ -413,13 +445,21 @@ auto Sender::send_packet(rtp::RtpHeader const& header) noexcept -> bool
 void Sender::flush(uint32_t const queued, uint32_t const run_ssrc) noexcept
 {
     auto const sent = static_cast<uint32_t>(queued - port_->flush());
-    counters_.dropped += queued - sent;
-    counters_.packets += sent;
-    counters_.frames += uint64_t{sent} * format_.frames_per_packet;
+    if (gathered_.load(std::memory_order_relaxed)) [[unlikely]] {
+        count_port_lost(port_->progress());
+    }
+    count_flushed(queued, sent);
     report_sent(sent, run_ssrc);
     if (sent > 0 && state_ != State::error) {
         state_ = State::running;
     }
+}
+
+void Sender::count_flushed(uint32_t const queued, uint32_t const sent) noexcept
+{
+    counters_.dropped += queued - sent;
+    counters_.packets += sent;
+    counters_.frames += uint64_t{sent} * format_.frames_per_packet;
 }
 
 void Sender::report_sent(uint32_t const packets, uint32_t const run_ssrc) noexcept
@@ -554,6 +594,7 @@ void Sender::count_written(uint32_t const packets) noexcept
     counters_.packets += packets;
     counters_.frames += uint64_t{packets} * format_.frames_per_packet;
     auto const progress = run_progress();
+    count_port_lost(progress);
     send_state_.store({
         .ssrc = ssrc(),
         .packets = progress.packets,
@@ -565,6 +606,18 @@ void Sender::count_written(uint32_t const packets) noexcept
     if (packets > 0 && state_ != State::error) {
         state_ = State::running;
     }
+}
+
+void Sender::count_port_lost(SendProgress const& progress) noexcept
+{
+    bool const same = progress.ssrc == port_lost_.ssrc && progress.first_index == port_lost_.first_index;
+    auto const found = static_cast<uint32_t>(progress.lost - (same ? port_lost_.lost : 0U));
+    if (found >= (1U << 31U)) {
+        return;  // behind the last reading: nothing new
+    }
+    counters_.lost += found;
+    lost_elsewhere_ += found;
+    port_lost_ = progress;
 }
 
 auto Sender::run_progress() const noexcept -> SendProgress

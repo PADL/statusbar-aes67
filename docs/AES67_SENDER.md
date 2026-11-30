@@ -52,6 +52,9 @@ How the `aes67` module's `Sender` frames, times and describes a stream; the modu
   lost. After a backward step of the clock it sends nothing until now catches up with
   what it has sent, so no index goes out twice, unless the step exceeds `MAX_BURST`
   packets, when it resynchronises.
+- A packet port that gathers its packets' frames elsewhere (`SendPort::gather_from()`) has each
+  packet counted sent as its sender hands it over, so packets its run there never sent are
+  counted as sent; the frames it found missing are lost (`lost_elsewhere()`).
 - Payloads are rendered in place: `tick()` hands the provider the payload span of the
   transport's next TX buffer through `SendPort::send_rendered()`, so the frames are copied
   once, provider to wire buffer. When the transport has no buffer to give (counted

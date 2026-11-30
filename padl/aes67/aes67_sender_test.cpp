@@ -136,6 +136,21 @@ TEST(aes67_sender, a_packet_departs_at_the_time_of_the_tick_that_sends_it)
     EXPECT_TRUE(transport.departures.size() >= 5 && transport.departures.back() == T0 + 6'250'000);
 }
 
+// A port whose packets another device gathers names the send offset they leave at; else the sender's own is in force
+TEST(aes67_sender, the_send_offset_in_force_is_its_ports_while_it_names_one)
+{
+    LoopTransport transport;
+    PatternSource source{6};
+    Sender sender{STEREO_L24, source.provider(), transport, "Test"};
+    EXPECT_FALSE(sender.send_offset_in_force().has_value());  // no port yet
+    EXPECT_TRUE(sender.configure(Destination{.address = IPv4Address{239, 69, 1, 2}, .port = 5004, .payload_type = 98}));
+    EXPECT_FALSE(sender.send_offset_in_force().has_value());  // its own, send_offset()
+    transport.in_force = 0U;
+    EXPECT_TRUE(sender.send_offset_in_force() == std::optional<uint32_t>{0} && sender.send_offset() == 6);
+    transport.in_force.reset();
+    EXPECT_FALSE(sender.send_offset_in_force().has_value());
+}
+
 TEST(aes67_sender, writes_sdp_that_parses_back)
 {
     LoopTransport transport;
@@ -1251,6 +1266,122 @@ TEST(aes67_sender, a_report_hold_ended_before_its_packet_restarts_the_frame_port
     EXPECT_TRUE(senders.packet.counters() == senders.frame.counters());
     EXPECT_EQ(senders.frame.send_state().first_index, senders.packet.send_state().first_index);
     EXPECT_EQ(tx.lost, uint64_t{0});
+}
+
+// A sender's frame port is its open port as a frame port, none for a packet port; by default it gathers nothing from
+// other ports: an empty route set is accepted, any other refused and nothing changes.
+TEST(aes67_sender, the_frame_port_gathers_only_what_is_written_by_default)
+{
+    LoopTransport transport;
+    PatternSource source{6};
+    Sender packets{STEREO_L24, source.provider(), transport, "Test"};
+    EXPECT_TRUE(packets.configure(GROUP));
+    EXPECT_TRUE(packets.frame_port() == nullptr);
+    transport.frame_ports = true;
+    Sender frames{STEREO_L24, source.provider(), transport, "Test"};
+    EXPECT_TRUE(frames.configure(GROUP));
+    EXPECT_TRUE(frames.frame_port() != nullptr && frames.frame_port() == transport.frame_tx);
+    EXPECT_TRUE(frames.frame_port()->gather_from({}).has_value());
+    std::array const routes{FrameRoute{.source = {.device = 1, .buffer = 2}, .count = 2}};
+    auto const refused = frames.frame_port()->gather_from(routes);
+    EXPECT_TRUE(!refused && refused.error() == std::errc::operation_not_supported);
+}
+
+// What a frame port found missing in its run (SendProgress::lost) is counted lost once, as it grows; a reading behind
+// the last counts nothing, and a new run's count starts from its own zero
+TEST(aes67_sender, a_frame_ports_missing_frames_are_counted_lost)
+{
+    LoopTransport transport;
+    transport.frame_ports = true;
+    PatternSource source{6};
+    Sender sender{STEREO_L24, source.provider(), transport, "Test"};
+    sender.set_send_offset(0);
+    EXPECT_TRUE(sender.configure(GROUP));
+    uint64_t const base = 48'000ULL * 1'000'000;
+    sender.tick(base + 47, 0);
+    transport.frame_tx->send_due(base + 47);
+    EXPECT_EQ(sender.counters().lost, uint64_t{0});
+    transport.frame_lost = 12;
+    sender.tick(base + 95, 0);
+    EXPECT_EQ(sender.counters().lost, uint64_t{12});
+    sender.tick(base + 143, 0);  // the same reading: nothing more
+    EXPECT_EQ(sender.counters().lost, uint64_t{12});
+    transport.frame_lost = 6;  // behind the last
+    sender.tick(base + 191, 0);
+    EXPECT_EQ(sender.counters().lost, uint64_t{12});
+    transport.frame_lost = 18;
+    sender.tick(base + 239, 0);
+    EXPECT_EQ(sender.counters().lost, uint64_t{18});
+}
+
+// The sender's gather_from() reaches its open port, a packet port or a frame port, each by its own default; with none
+// open, only an empty route set is accepted.
+TEST(aes67_sender, gather_from_reaches_the_open_port_packet_or_frame)
+{
+    LoopTransport transport;
+    PatternSource source{6};
+    std::array const routes{FrameRoute{.source = {.device = 1, .buffer = 2}, .count = 2}};
+    Sender sender{STEREO_L24, source.provider(), transport, "Test"};
+    EXPECT_TRUE(sender.gather_from({}).has_value());
+    auto const closed = sender.gather_from(routes);
+    EXPECT_TRUE(!closed && closed.error() == std::errc::not_connected);
+    EXPECT_TRUE(sender.configure(GROUP));
+    auto const refused = sender.gather_from(routes);
+    EXPECT_TRUE(!refused && refused.error() == std::errc::operation_not_supported);
+    transport.packet_gather = true;
+    EXPECT_TRUE(sender.gather_from(routes).has_value());
+    EXPECT_TRUE(transport.gathered.size() == 1 && transport.gathered.front() == routes.front());
+    transport.frame_ports = true;
+    Sender frames{STEREO_L24, source.provider(), transport, "Test"};
+    EXPECT_TRUE(frames.configure(GROUP));
+    auto const frame_refused = frames.gather_from(routes);
+    EXPECT_TRUE(!frame_refused && frame_refused.error() == std::errc::operation_not_supported);
+}
+
+// A packet port that gathers from elsewhere: what it found missing in its run (SendProgress::lost) is counted lost once,
+// as a frame port's is; before it gathers, its progress is not read.
+TEST(aes67_sender, a_gathering_packet_ports_missing_frames_are_counted_lost)
+{
+    LoopTransport transport;
+    transport.packet_gather = true;
+    PatternSource source{6};
+    Sender sender{STEREO_L24, source.provider(), transport, "Test"};
+    sender.set_send_offset(0);
+    EXPECT_TRUE(sender.configure(GROUP));
+    uint64_t const base = 48'000ULL * 1'000'000;
+    transport.frame_lost = 12;
+    sender.tick(base + 47, 0);
+    EXPECT_EQ(sender.counters().lost, uint64_t{0});  // not gathering: its progress not read
+    std::array const routes{FrameRoute{.source = {.device = 1, .buffer = 2}, .count = 2}};
+    EXPECT_TRUE(sender.gather_from(routes).has_value());
+    sender.tick(base + 95, 0);
+    EXPECT_EQ(sender.counters().lost, uint64_t{12});
+    sender.tick(base + 143, 0);  // the same reading: nothing more
+    EXPECT_EQ(sender.counters().lost, uint64_t{12});
+    transport.frame_lost = 18;
+    sender.tick(base + 191, 0);
+    EXPECT_EQ(sender.counters().lost, uint64_t{18});
+    EXPECT_EQ(sender.lost_elsewhere(), uint64_t{18});  // all of it the port's
+    sender.reset_counters();
+    EXPECT_TRUE(sender.counters().lost == 0 && sender.lost_elsewhere() == 0);
+}
+
+// A packet port is told the send offset at the sender's first tick that sends, and again only when it changes
+TEST(aes67_sender, a_packet_port_is_told_each_send_offset_once)
+{
+    LoopTransport transport;
+    PatternSource source{6};
+    Sender sender{STEREO_L24, source.provider(), transport, "Test"};
+    sender.set_send_offset(6);
+    EXPECT_TRUE(sender.configure(GROUP));
+    uint64_t const base = 48'000ULL * 1'000'000;
+    sender.tick(base + 47, 0);
+    sender.tick(base + 95, 0);
+    EXPECT_TRUE(transport.send_offsets == std::vector<uint32_t>({6}));
+    sender.set_send_offset(48);
+    sender.tick(base + 191, 0);
+    sender.tick(base + 239, 0);
+    EXPECT_TRUE(transport.send_offsets == std::vector<uint32_t>({6, 48}));
 }
 
 TEST_MAIN(padl_aes67, aes67_sender_test)

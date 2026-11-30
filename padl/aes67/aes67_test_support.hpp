@@ -211,6 +211,24 @@ class LoopTransport final : public Transport
         }
         /// Nothing batched: 0.
         auto flush() noexcept -> size_t override { return 0; }
+        /// Under packet_gather, `routes` accepted and recorded in gathered; else the default.
+        auto gather_from(std::span<FrameRoute const> const routes) -> statusbar::Status override
+        {
+            if (!transport.packet_gather) {
+                return SendPort::gather_from(routes);
+            }
+            transport.gathered.assign(routes.begin(), routes.end());
+            return statusbar::success();
+        }
+        /// Each send offset told, recorded in send_offsets.
+        void set_send_offset(uint32_t const frames) noexcept override { transport.send_offsets.push_back(frames); }
+        /// While gathering, run 1 with frame_lost frames found missing; else none.
+        auto progress() const noexcept -> SendProgress override
+        {
+            return transport.gathered.empty() ? SendProgress{} : SendProgress{.ssrc = 1, .lost = transport.frame_lost};
+        }
+        /// The transport's in_force: a send offset its packets leave at, set as a gathering card's would be.
+        [[nodiscard]] auto send_offset_in_force() const noexcept -> std::optional<uint32_t> override { return transport.in_force; }
         /// The tag recorded in vlan; refused, as a socket refuses it, under refuse_tag.
         auto set_vlan(std::optional<statusbar::ieee::VlanTag> const& vlan) noexcept -> statusbar::Status override
         {
@@ -438,7 +456,12 @@ class LoopTransport final : public Transport
                 return {};
             }
             uint64_t const next = schedule.started() ? schedule.next_index() : accepted->first_index;
-            return {.ssrc = accepted->ssrc, .first_index = accepted->first_index, .next_index = next, .packets = sent};
+            return {
+                .ssrc = accepted->ssrc,
+                .first_index = accepted->first_index,
+                .next_index = next,
+                .packets = sent,
+                .lost = transport.frame_lost};
         }
         /// The transport's frame_error.
         [[nodiscard]] auto error() const noexcept -> std::error_code override { return transport.frame_error; }
@@ -576,6 +599,11 @@ class LoopTransport final : public Transport
     std::error_code failing;                                  ///< send_error()
     std::error_code port_error;                               ///< every receive port's error()
     std::error_code frame_error;                              ///< every FrameTx's error()
+    uint32_t frame_lost{0};                                   ///< every FrameTx's progress(): frames it found missing
+    bool packet_gather{false};                                ///< a Tx's gather_from() accepts routes
+    std::vector<FrameRoute> gathered;                         ///< the routes a Tx gathers from
+    std::vector<uint32_t> send_offsets;                       ///< every send offset a Tx was told
+    std::optional<uint32_t> in_force;                         ///< a Tx's send_offset_in_force()
     bool every_tick{false};                                   ///< drain_every_tick()
     bool refuse_tag{false};                                   ///< set_vlan() refuses a tag, as a socket does
     std::optional<statusbar::ieee::VlanTag> vlan;             ///< the open port's tag

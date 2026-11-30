@@ -159,6 +159,16 @@ TEST(aes67_udp, a_socket_sends_untagged_only)
     EXPECT_FALSE((*port)->set_vlan(tag));
 }
 
+// A socket's packets leave at its sender's send offset: it names none of its own
+TEST(aes67_udp, a_socket_sends_at_its_senders_send_offset)
+{
+    auto transport = UdpTransport::open("lo");
+    EXPECT_TRUE(transport.has_value());
+    auto port = (*transport)->open_send({.destination = {.address = own_loopback(), .port = 45007}});
+    EXPECT_TRUE(port.has_value());
+    EXPECT_FALSE((*port)->send_offset_in_force().has_value());
+}
+
 TEST(aes67_udp, unicast_to_a_closed_port_is_not_refused)
 {
     auto transport = UdpTransport::open("lo");

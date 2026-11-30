@@ -102,6 +102,29 @@ class RefusalCounter
 // Frame ports
 //
 
+/// Where a frame port's frames are held in its device's memory, so that another frame port of that device can read them
+/// without the host: the device, its buffer there, and the clock whose sample indices address the buffer.
+struct FrameLocation
+{
+    uint64_t device{0};
+    uint32_t buffer{0};
+    uint32_t clock{0};
+
+    auto operator==(FrameLocation const&) const noexcept -> bool = default;
+};
+
+/// `count` of a send port's channels from `first_sink`, read from channels from `first_source` of the frames at
+/// `source`, frame by frame at the same sample indices.
+struct FrameRoute
+{
+    FrameLocation source;
+    uint16_t first_source{0};
+    uint16_t first_sink{0};
+    uint16_t count{0};
+
+    auto operator==(FrameRoute const&) const noexcept -> bool = default;
+};
+
 /// What one FrameReceive::drain() did.
 struct FrameDrain
 {
@@ -129,6 +152,9 @@ class FrameReceive
     /// Places packets by `offset` (Receiver::set_offset()) from now on, or holds them no_offset (nullopt). It replaces
     /// the plan's; a change applies once published, after the call returns.
     virtual void set_offset(std::optional<uint32_t> offset) noexcept = 0;
+    /// Where the frames it places are held for another frame port of its device to read (FrameSend::gather_from()),
+    /// while it places them there; none (the default) when they are not. The thread that configures its receiver.
+    [[nodiscard]] virtual auto location() const -> std::optional<FrameLocation> { return std::nullopt; }
 };
 
 /// Datagrams addressed to one receiver's destination.
@@ -154,6 +180,7 @@ struct SendProgress
     uint64_t first_index{0};  ///< the run's SendRun::first_index
     uint64_t next_index{0};   ///< the first frame of the next packet it sends
     uint32_t packets{0};      ///< packets sent in the run, mod 2^32
+    uint32_t lost{0};         ///< frames of its packets the port itself found missing and sent as silence, mod 2^32
 };
 
 /// A send port that packetises the stream itself, by a PacketSchedule of its SendPlan and its SendRun, from frames the
@@ -184,6 +211,16 @@ class FrameSend
     /// Why the port cannot send the run and will not try again unasked (it refused or stopped it), or none (the
     /// default); the Sender reports it as Transport::send_error(). A plain read; it clears once the port sends again.
     [[nodiscard]] virtual auto error() const noexcept -> std::error_code { return {}; }
+    /// Packetises `routes`' channels from the frames other ports of its device hold (FrameReceive::location()), not
+    /// from the frames written to it; empty: from those again. Idempotent; the thread that configures its sender. On
+    /// failure it packetises the frames written to it. Default: success for empty, operation_not_supported otherwise.
+    [[nodiscard]] virtual auto gather_from(std::span<FrameRoute const> const routes) -> statusbar::Status
+    {
+        if (!routes.empty()) {
+            return statusbar::failure(std::errc::operation_not_supported);
+        }
+        return statusbar::success();
+    }
 };
 
 /// Writes a packet's payload in place, exactly the length asked of send_rendered(), into the TX
@@ -228,6 +265,29 @@ class SendPort
     /// The port as a frame port, which the Sender writes frames to instead of sending packets; nullptr (the default): a
     /// packet port. Constant for the port's life.
     [[nodiscard]] virtual auto frames() noexcept -> FrameSend* { return nullptr; }
+    /// A packet port's packets carry `routes`' channels from the frames other ports of its device hold
+    /// (FrameReceive::location()), not the payloads rendered for it; empty: those again. Each packet keeps the sequence
+    /// and timing its sender gives it. Idempotent; the thread that configures its sender. On failure it sends what is
+    /// rendered. Default: success for empty, operation_not_supported otherwise.
+    [[nodiscard]] virtual auto gather_from(std::span<FrameRoute const> const routes) -> statusbar::Status
+    {
+        if (!routes.empty()) {
+            return statusbar::failure(std::errc::operation_not_supported);
+        }
+        return statusbar::success();
+    }
+    /// What a packet port has sent from frames gathered elsewhere (gather_from()): the run it is of and the frames it
+    /// found missing (SendProgress::lost); ssrc 0 (the default) when none. The ticking thread; a plain read.
+    [[nodiscard]] virtual auto progress() const noexcept -> SendProgress { return {}; }
+    /// The sender's send offset (Sender::set_send_offset()), told at its first tick and at each change: a packet is due
+    /// once its last frame is `frames` behind now. The ticking thread, which never waits for it. Default: nothing.
+    virtual void set_send_offset(uint32_t const frames) noexcept { (void)frames; }
+    /// Whether the packets it sends now are those rendered for it, not gathered elsewhere (false while it gathers): a
+    /// data plane that stops feeding a routed sender feeds it again while it does. The ticking thread. Default: true.
+    [[nodiscard]] virtual auto sends_rendered() const noexcept -> bool { return true; }
+    /// The send offset its packets leave at when that is not its sender's (a packet port whose packets another device
+    /// gathers at its own); nullopt (the default): its sender's. Any thread; a plain read.
+    [[nodiscard]] virtual auto send_offset_in_force() const noexcept -> std::optional<uint32_t> { return std::nullopt; }
 };
 
 /// Where a sender's packets go and how they are marked.
