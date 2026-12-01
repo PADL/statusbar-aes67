@@ -134,6 +134,13 @@ class XdpTransport final : public Transport
             uint64_t const wanted = lead < 0 || departure_ns == 0 ? 0 : departure_ns + static_cast<uint64_t>(lead);
             return order_.next(wanted, now_ns);
         }
+        /// next() at @p clock's time as read for this commit (net::phc_now_ns(), once), not the tick's start: a frame
+        /// committed after its departure plus lead counts late however far into the tick its commit falls.
+        template <typename Clock>
+        [[nodiscard]] auto next_now(uint64_t const departure_ns, Clock const& clock) noexcept -> uint64_t
+        {
+            return next(departure_ns, statusbar::net::phc_now_ns(clock));
+        }
         /// The ordering's counters: frames held and late, the largest of each, clock steps.
         [[nodiscard]] auto order() const noexcept -> statusbar::net::LaunchOrder const& { return order_; }
 
@@ -380,7 +387,8 @@ class XdpTransport final : public Transport
     /// The launch lead in force (nullopt: not yet); the ordering's counters. Any thread.
     [[nodiscard]] auto launch_clock() const noexcept -> LaunchClock const& { return launch_clock_; }
     /// The sending PHC's clock, which stamps an untimed frame and tells whether a frame is late (net::phc_now_ns);
-    /// without one every frame is untimed (0), lead or none. Control thread, before ticking starts.
+    /// without one every frame is untimed (0), lead or none. Read on the real-time thread at every commit, so it must
+    /// not be a system call: a mapped clock (CLOCK_MONOTONIC_RAW's vDSO through a PHC fit). Control thread, before ticking.
     void set_phc_clock(statusbar::net::ClockFn phc) noexcept { phc_clock_ = std::move(phc); }
     /// Redirect groups' frames tagged with `vid` (an SR class VID) as well as untagged ones, or untagged
     /// only (nullopt), from the next tick. Control thread; a TCAM too small for it: rules_status().
@@ -576,7 +584,6 @@ class XdpTransport final : public Transport
     RefusalCounter refusals_;  ///< real-time -> any
     LaunchClock launch_clock_;
     statusbar::net::ClockFn phc_clock_{};
-    uint64_t tick_phc_ns_{0};                      ///< real-time: the launch clock as start_cycle() read it, told to each commit()
     std::atomic<bool> reset_socket_stats_{false};  ///< any -> real-time: reset_counters() asked
     std::atomic<int32_t> receive_vid_{-1};         ///< control -> real-time: set_receive_vid(), -1 for none
     std::optional<uint16_t> installed_vid_;        ///< real-time: the VID rules_ were compiled for

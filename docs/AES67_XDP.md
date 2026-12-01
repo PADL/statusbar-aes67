@@ -116,14 +116,18 @@ the module overview in [AES67_MODULE.md](AES67_MODULE.md).
   time committed (`net::LaunchOrder`: igc's queue is a FIFO; the last time a second or more ahead of
   now is a clock step; a time already past at commit, an overrunning tick, goes at once and is
   counted, as are holds and steps, in `launch_clock().order()`); `clear_launch_lead()` is now again.
+  The clock is read at each frame's commit (`LaunchClock::next_now()`), so it must be cheap on the
+  real-time thread (a vDSO clock through a PHC fit, not a PHC ioctl), and lateness is checked at the
+  commit, not at the tick's start.
   An untimed send (a tick without a time) goes at now. RTCP and SAP go by kernel sockets,
   never through the socket.
 - The lead moves the wire time only: the packet leaves at departure plus lead, free of the sending
   CPU's jitter, while its timestamp and the receiver's placement are unchanged, so launch time
   changes no latency; it lets a receiver's link offset cover the lead plus the network transit
   instead of the sender's jitter as well (AES67-2023 Clause 7.4). A lead of 0 would be past when
-  the tick commits the frame (the NIC sends at once, as without launch time), so the lead is a
-  whole tick or more.
+  the tick commits the frame (the NIC sends at once, as without launch time), so the lead must cover
+  the time from a frame's departure to its commit; under a tick is fine where the host's commits are
+  early enough, and a frame that misses is counted late.
 - The NIC honours the time only with the socket's queue in launch-time mode:
   `XdpTransport::settle_launch_time(interface, mode)` lays core's mqprio root
   (`LAUNCH_TIME_QDISC_MAJOR`, every priority mapped away from `QUEUE`) with an offloaded etf on the
