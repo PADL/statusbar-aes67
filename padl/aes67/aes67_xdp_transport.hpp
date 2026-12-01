@@ -111,7 +111,8 @@ class XdpTransport final : public Transport
 
     /// The launch time each frame on a socket with launch time carries (internal; public for tests):
     /// the PHC's now until a lead is in force, then departure plus lead, in commit order
-    /// (net::LaunchOrder). next() on the real-time thread; set_lead_ns() and the accessors any thread.
+    /// (net::LaunchOrder), with the frames kicked after their time counted (net::LaunchKickCheck).
+    /// next(), commit() and flush() on the real-time thread; set_lead_ns() and the accessors any thread.
     class LaunchClock
     {
       public:
@@ -132,21 +133,72 @@ class XdpTransport final : public Transport
         {
             int64_t const lead = lead_ns_.load(std::memory_order_relaxed);
             uint64_t const wanted = lead < 0 || departure_ns == 0 ? 0 : departure_ns + static_cast<uint64_t>(lead);
-            return order_.next(wanted, now_ns);
+            uint64_t const given = order_.next(wanted, now_ns);
+            kick_check_.record(given, wanted, now_ns);
+            return given;
         }
-        /// next() at @p clock's time as read for this commit (net::phc_now_ns(), once), not the tick's start: a frame
-        /// committed after its departure plus lead counts late however far into the tick its commit falls.
-        template <typename Clock>
-        [[nodiscard]] auto next_now(uint64_t const departure_ns, Clock const& clock) noexcept -> uint64_t
+        /// The frame next() last timed never reached the ring: it holds back no later frame and is not
+        /// checked at the kick. Real-time thread; safe to call twice.
+        void withdraw() noexcept
         {
-            return next(departure_ns, statusbar::net::phc_now_ns(clock));
+            order_.withdraw();
+            kick_check_.withdraw();
         }
-        /// The ordering's counters: frames held and late, the largest of each, clock steps.
+        /// Commit frame @p handle of @p length octets on @p context (net::XdpContext, or a test's stand-in),
+        /// timed by next() when the socket carries launch times and withdrawn if the ring refuses it.
+        template <typename Context>
+        [[nodiscard]] auto commit(
+            Context& context,
+            uint64_t const handle,
+            size_t const length,
+            uint64_t const departure_ns,
+            uint64_t const now_ns) noexcept -> bool
+        {
+            bool const timed = context.tx_launch_time();
+            if (timed) {
+                (void)context.tx_set_launch_time(handle, static_cast<int64_t>(next(departure_ns, now_ns)));
+            }
+            bool const committed = context.tx_commit(handle, length).has_value();  // a full ring frees the frame
+            if (!committed && timed) {
+                withdraw();
+            }
+            return committed;
+        }
+        /// Kick @p context's committed frames to the NIC (tx_flush), then, when the kernel accepted the kick,
+        /// count the frames whose time @p clock had passed (read once, and only with one held). A refused kick's
+        /// frames wait for the next; a busy-polled zero-copy queue's are forgotten (the order's check at the
+        /// commit is all there is: its NAPI thread sends them, no kick). The kick's result.
+        template <typename Context, typename Clock>
+        [[nodiscard]] auto flush(Context& context, Clock const& clock) -> statusbar::Status
+        {
+            uint64_t const kicks = context.stats().tx_kicks();
+            auto flushed = context.tx_flush();
+            if (context.tx_launch_time()) {
+                after_flush(context, context.stats().tx_kicks() != kicks, clock);
+            }
+            return flushed;
+        }
+        /// The ordering's counters: frames held, late at their commit, the largest of each, clock steps.
         [[nodiscard]] auto order() const noexcept -> statusbar::net::LaunchOrder const& { return order_; }
+        /// Frames on time at their commit and late at the kick, the largest lateness, the overflow.
+        [[nodiscard]] auto kick_check() const noexcept -> statusbar::net::LaunchKickCheck const& { return kick_check_; }
 
       private:
+        template <typename Context, typename Clock>
+        void after_flush(Context const& context, bool const kicked, Clock const& clock) noexcept
+        {
+            if (context.zero_copy() && context.napi_busy_poll()) {
+                kick_check_.forget();
+                return;
+            }
+            if (kicked && kick_check_.holding()) {
+                kick_check_.kicked(statusbar::net::phc_now_ns(clock));
+            }
+        }
+
         std::atomic<int64_t> lead_ns_{-1};
         statusbar::net::LaunchOrder order_;
+        statusbar::net::LaunchKickCheck kick_check_;
     };
 
     /// A send port's frame addressing: fixed at open but for the 802.1Q tag, which set_vlan() replaces
@@ -384,11 +436,11 @@ class XdpTransport final : public Transport
     /// igc, with the system clock following it) and the queue's etf is on. Any thread.
     void set_launch_lead_ns(uint64_t const ns) noexcept { launch_clock_.set_lead_ns(ns); }
     void clear_launch_lead() noexcept { launch_clock_.clear_lead(); }
-    /// The launch lead in force (nullopt: not yet); the ordering's counters. Any thread.
+    /// The launch lead in force (nullopt: not yet); the ordering's and the kick check's counters. Any thread.
     [[nodiscard]] auto launch_clock() const noexcept -> LaunchClock const& { return launch_clock_; }
     /// The sending PHC's clock, which stamps an untimed frame and tells whether a frame is late (net::phc_now_ns);
-    /// without one every frame is untimed (0), lead or none. Read on the real-time thread at every commit, so it must
-    /// not be a system call: a mapped clock (CLOCK_MONOTONIC_RAW's vDSO through a PHC fit). Control thread, before ticking.
+    /// without one every frame is untimed (0), lead or none. Read on the real-time thread at a tick's start for the
+    /// ordering, and after its kick when a frame is held, for the late count. Control thread, before ticking.
     void set_phc_clock(statusbar::net::ClockFn phc) noexcept { phc_clock_ = std::move(phc); }
     /// Redirect groups' frames tagged with `vid` (an SR class VID) as well as untagged ones, or untagged
     /// only (nullopt), from the next tick. Control thread; a TCAM too small for it: rules_status().
@@ -584,6 +636,7 @@ class XdpTransport final : public Transport
     RefusalCounter refusals_;  ///< real-time -> any
     LaunchClock launch_clock_;
     statusbar::net::ClockFn phc_clock_{};
+    uint64_t tick_phc_ns_{0};                      ///< real-time: the launch clock as start_cycle() read it, told to each commit()
     std::atomic<bool> reset_socket_stats_{false};  ///< any -> real-time: reset_counters() asked
     std::atomic<int32_t> receive_vid_{-1};         ///< control -> real-time: set_receive_vid(), -1 for none
     std::optional<uint16_t> installed_vid_;        ///< real-time: the VID rules_ were compiled for

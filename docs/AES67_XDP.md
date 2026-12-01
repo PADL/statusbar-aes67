@@ -114,11 +114,16 @@ the module overview in [AES67_MODULE.md](AES67_MODULE.md).
   without one, 0: untimed, so every frame goes at once and a lead has no effect) until
   `set_launch_lead_ns()` puts a lead in force, then departure plus lead, never earlier than the last
   time committed (`net::LaunchOrder`: igc's queue is a FIFO; the last time a second or more ahead of
-  now is a clock step; a time already past at commit, an overrunning tick, goes at once and is
-  counted, as are holds and steps, in `launch_clock().order()`); `clear_launch_lead()` is now again.
-  The clock is read at each frame's commit (`LaunchClock::next_now()`), so it must be cheap on the
-  real-time thread (a vDSO clock through a PHC fit, not a PHC ioctl), and lateness is checked at the
-  commit, not at the tick's start.
+  now is a clock step); `clear_launch_lead()` is now again. The clock is read at the tick's start
+  for the ordering: a frame whose time had passed by then goes at once and counts late, as do holds
+  and steps, in `launch_clock().order()`. A frame on time then but handed to the NIC after its time
+  also leaves untimed: after a kick (`tx_flush`) the kernel accepted (`XdpSocketStats::tx_kicks()`
+  moved), the clock is read once more if such a frame is held and each whose time is before it
+  counts late in `launch_clock().kick_check()` (`net::LaunchKickCheck`). That reading is a lower
+  bound of when a zero-copy NIC has the frames (the driver posts them later, from NAPI), so the
+  check can miss a late frame; in copy mode the kick sends them itself. A commit the ring refuses is
+  withdrawn from both; a kick refused or skipped leaves its frames for the next. A busy-polled
+  zero-copy queue is not kicked (its NAPI thread sends), so there the check at the commit is all.
   An untimed send (a tick without a time) goes at now. RTCP and SAP go by kernel sockets,
   never through the socket.
 - The lead moves the wire time only: the packet leaves at departure plus lead, free of the sending
@@ -126,8 +131,8 @@ the module overview in [AES67_MODULE.md](AES67_MODULE.md).
   changes no latency; it lets a receiver's link offset cover the lead plus the network transit
   instead of the sender's jitter as well (AES67-2023 Clause 7.4). A lead of 0 would be past when
   the tick commits the frame (the NIC sends at once, as without launch time), so the lead must cover
-  the time from a frame's departure to its commit; under a tick is fine where the host's commits are
-  early enough, and a frame that misses is counted late.
+  the time from a frame's departure to the tick's kick plus the driver's posting; under a tick is fine
+  where the host kicks early enough, and a frame that misses is counted late.
 - The NIC honours the time only with the socket's queue in launch-time mode:
   `XdpTransport::settle_launch_time(interface, mode)` lays core's mqprio root
   (`LAUNCH_TIME_QDISC_MAJOR`, every priority mapped away from `QUEUE`) with an offloaded etf on the

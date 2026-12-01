@@ -13,6 +13,7 @@
 #include <array>
 #include <memory>
 #include <print>
+#include <utility>
 #include <vector>
 
 using namespace statusbar;
@@ -42,6 +43,74 @@ auto copy_send(SendPort& port, padl::rtp::RtpHeader const& header, std::span<uin
         return true;
     });
 }
+
+/// A tick's start on the sending PHC: far enough from zero that no test underflows.
+constexpr uint64_t TICK = 1'800'000'000ULL * 1'000'000'000ULL;
+
+/// Stands in for XdpTransport's net::XdpContext under LaunchClock::commit() and flush(): keeps each launch time
+/// and commit, refuses the next commit or answers the next kick as told, and counts its kicks as the socket does.
+struct KickRecorder
+{
+    /// How the next tx_flush() goes, as XdpContext's: through, refused for now or for good, or not needed.
+    enum class Flush : uint8_t
+    {
+        kick,
+        transient,
+        failed,
+        skipped,
+    };
+
+    bool launch_time{true};
+    bool zero_copy_bound{false};
+    bool busy_poll{false};
+    bool refuse_commit{false};      ///< one-shot: the next tx_commit() finds the ring full
+    Flush next_flush{Flush::kick};  ///< one-shot: back to kick after the next tx_flush()
+    std::vector<int64_t> times;
+    std::vector<uint64_t> committed;
+    net::XdpSocketStats socket_stats{};
+
+    [[nodiscard]] auto tx_launch_time() const noexcept -> bool { return launch_time; }
+    [[nodiscard]] auto tx_set_launch_time(uint64_t /*handle*/, int64_t const time_ns) -> Status
+    {
+        times.push_back(time_ns);
+        return success();
+    }
+    [[nodiscard]] auto tx_commit(uint64_t const handle, size_t /*length*/) -> Status
+    {
+        if (std::exchange(refuse_commit, false)) {
+            return failure(net::XdpError::tx_ring_full);
+        }
+        committed.push_back(handle);
+        return success();
+    }
+    [[nodiscard]] auto tx_flush() -> Status
+    {
+        Flush const flush = std::exchange(next_flush, Flush::kick);
+        socket_stats.tx_flush_skipped += flush == Flush::skipped ? 1U : 0U;
+        socket_stats.tx_flush_count += flush == Flush::skipped ? 0U : 1U;
+        socket_stats.tx_flush_transient += flush == Flush::transient ? 1U : 0U;
+        socket_stats.tx_flush_failed += flush == Flush::failed ? 1U : 0U;
+        return flush == Flush::failed ? Status{failure(net::XdpError::tx_flush_failed)} : success();
+    }
+    [[nodiscard]] auto stats() const noexcept -> net::XdpSocketStats const& { return socket_stats; }
+    [[nodiscard]] auto zero_copy() const noexcept -> bool { return zero_copy_bound; }
+    [[nodiscard]] auto napi_busy_poll() const noexcept -> bool { return busy_poll; }
+};
+
+/// A PHC that reads `now` and counts its reads.
+struct PhcReader
+{
+    uint64_t now{0};
+    int reads{0};
+
+    [[nodiscard]] auto clock() noexcept
+    {
+        return [this] {
+            ++reads;
+            return static_cast<int64_t>(now);
+        };
+    }
+};
 
 }  // namespace
 
@@ -151,27 +220,117 @@ TEST(aes67_xdp, launch_times_are_now_until_the_lead_is_in_force_then_departure_p
     EXPECT_EQ(clock.order().steps(), uint64_t{1});
 }
 
-// The launch clock is read at each commit: a frame committed after its departure plus lead (a short lead, a commit
-// late in the tick) counts late, though the tick started before it; one committed in time does not.
-TEST(aes67_xdp, a_frame_committed_past_its_launch_time_counts_late)
+// A frame committed in time against the tick's start but kicked after its time (a 25 us lead, a kick 60 us into
+// the tick) counts late at the kick, the clock read once after it; one kicked before its time does not.
+TEST(aes67_xdp, a_frame_kicked_after_its_launch_time_counts_late)
 {
-    constexpr uint64_t T = 1'800'000'000ULL * 1'000'000'000ULL;
-    uint64_t now = 0;
-    int reads = 0;
-    auto const clock = [&now, &reads] {
-        ++reads;
-        return static_cast<int64_t>(now);
-    };
+    KickRecorder socket;
+    PhcReader phc{.now = TICK + 60'000};
     XdpTransport::LaunchClock launch;
     launch.set_lead_ns(25'000);
-    now = T + 10'000;  // committed 10 us into the tick: 15 us to spare
-    EXPECT_EQ(launch.next_now(T, clock), T + 25'000);
+    EXPECT_TRUE(launch.commit(socket, 1, 60, TICK, TICK));           // launches at TICK + 25 us
+    EXPECT_TRUE(launch.commit(socket, 2, 60, TICK + 41'667, TICK));  // at TICK + 66.667 us
     EXPECT_EQ(launch.order().launched_late(), uint64_t{0});
-    now = T + 65'000;  // commits 65 us into the tick: past a 25 us lead's launch time
-    EXPECT_EQ(launch.next_now(T + 10'000, clock), T + 35'000);
+    EXPECT_TRUE(launch.flush(socket, phc.clock()).has_value());
+    EXPECT_TRUE(socket.times == (std::vector<int64_t>{TICK + 25'000, TICK + 66'667}));
+    EXPECT_EQ(launch.kick_check().kicked_late(), uint64_t{1});
+    EXPECT_EQ(launch.kick_check().max_kicked_late_ns(), uint64_t{35'000});
+    EXPECT_EQ(phc.reads, 1);
+    EXPECT_TRUE(launch.flush(socket, phc.clock()).has_value());  // nothing held: no read
+    EXPECT_EQ(phc.reads, 1);
+}
+
+// A commit the ring refuses is withdrawn: its time holds back no later frame and is not checked at the kick.
+TEST(aes67_xdp, a_refused_commit_is_neither_ordered_nor_counted_at_the_kick)
+{
+    KickRecorder socket;
+    PhcReader phc{.now = TICK + 600'000};
+    XdpTransport::LaunchClock launch;
+    launch.set_lead_ns(0);
+    EXPECT_TRUE(launch.commit(socket, 1, 60, TICK + 50'000, TICK));
+    socket.refuse_commit = true;
+    EXPECT_FALSE(launch.commit(socket, 2, 60, TICK + 500'000, TICK));  // the ring is full
+    EXPECT_TRUE(launch.commit(socket, 3, 60, TICK + 100'000, TICK));
+    EXPECT_EQ(socket.times.back(), int64_t{TICK + 100'000});  // not held at the refused frame's 500 us
+    EXPECT_TRUE(socket.committed == (std::vector<uint64_t>{1, 3}));
+    EXPECT_EQ(launch.order().clamped(), uint64_t{0});
+    EXPECT_TRUE(launch.flush(socket, phc.clock()).has_value());
+    EXPECT_EQ(launch.kick_check().kicked_late(), uint64_t{2});  // the two committed, not the refused one
+}
+
+// An untimed frame (no departure) refused after a timed one withdraws only itself: the timed one still orders
+// the next frame and is still counted at the kick.
+TEST(aes67_xdp, an_untimed_commit_refused_after_a_timed_one_withdraws_only_itself)
+{
+    KickRecorder socket;
+    PhcReader phc{.now = TICK + 60'000};
+    XdpTransport::LaunchClock launch;
+    launch.set_lead_ns(0);
+    EXPECT_TRUE(launch.commit(socket, 1, 60, TICK + 50'000, TICK));
+    socket.refuse_commit = true;
+    EXPECT_FALSE(launch.commit(socket, 2, 60, 0, TICK));  // untimed, at the tick's now: held at 50 us
+    EXPECT_TRUE(launch.commit(socket, 3, 60, TICK + 40'000, TICK));
+    EXPECT_EQ(socket.times.back(), int64_t{TICK + 50'000});  // held at the committed timed frame
+    EXPECT_TRUE(launch.flush(socket, phc.clock()).has_value());
+    EXPECT_EQ(launch.kick_check().kicked_late(), uint64_t{2});
+    EXPECT_EQ(launch.kick_check().max_kicked_late_ns(), uint64_t{10'000});
+}
+
+// A kick refused with a transient errno (EAGAIN: the frames stay pending) or for good is not a kick: no clock
+// read, nothing counted; the next kick that goes through hands the frames over and counts them.
+TEST(aes67_xdp, a_refused_kick_s_frames_are_counted_at_the_next_kick)
+{
+    KickRecorder socket;
+    PhcReader phc{.now = TICK + 30'000};
+    XdpTransport::LaunchClock launch;
+    launch.set_lead_ns(50'000);
+    EXPECT_TRUE(launch.commit(socket, 1, 60, TICK, TICK));
+    socket.next_flush = KickRecorder::Flush::transient;
+    EXPECT_TRUE(launch.flush(socket, phc.clock()).has_value());  // success, as XdpContext answers it
+    EXPECT_EQ(phc.reads, 0);
+    socket.next_flush = KickRecorder::Flush::failed;
+    EXPECT_FALSE(launch.flush(socket, phc.clock()).has_value());
+    EXPECT_EQ(phc.reads, 0);
+    EXPECT_EQ(launch.kick_check().kicked_late(), uint64_t{0});
+    phc.now = TICK + 155'000;  // the next tick's kick
+    EXPECT_TRUE(launch.flush(socket, phc.clock()).has_value());
+    EXPECT_EQ(phc.reads, 1);
+    EXPECT_EQ(launch.kick_check().kicked_late(), uint64_t{1});
+    EXPECT_EQ(launch.kick_check().max_kicked_late_ns(), uint64_t{105'000});
+}
+
+// A busy-polled zero-copy queue is not kicked (its NAPI thread sends): the kick check does not apply, the frames
+// are forgotten without a clock read, and the order's check at the commit is all that counts.
+TEST(aes67_xdp, a_busy_polled_queue_s_frames_are_checked_at_the_commit_only)
+{
+    KickRecorder socket{.zero_copy_bound = true, .busy_poll = true};
+    PhcReader phc{.now = TICK + 300'000};
+    XdpTransport::LaunchClock launch;
+    launch.set_lead_ns(50'000);
+    EXPECT_TRUE(launch.commit(socket, 1, 60, TICK, TICK));
+    EXPECT_TRUE(launch.commit(socket, 2, 60, TICK - 100'000, TICK + 10'000));  // late at its commit
+    socket.next_flush = KickRecorder::Flush::skipped;
+    EXPECT_TRUE(launch.flush(socket, phc.clock()).has_value());
+    EXPECT_EQ(phc.reads, 0);
     EXPECT_EQ(launch.order().launched_late(), uint64_t{1});
-    EXPECT_EQ(launch.order().max_late_ns(), uint64_t{30'000});
-    EXPECT_EQ(reads, 2);  // once per commit
+    socket.busy_poll = false;  // busy poll off: the next kick finds nothing held from before
+    EXPECT_TRUE(launch.flush(socket, phc.clock()).has_value());
+    EXPECT_EQ(phc.reads, 0);
+    EXPECT_EQ(launch.kick_check().kicked_late(), uint64_t{0});
+}
+
+// A socket without launch time commits untimed and reads no clock at its kick.
+TEST(aes67_xdp, a_socket_without_launch_time_is_neither_timed_nor_checked)
+{
+    KickRecorder socket{.launch_time = false};
+    PhcReader phc{.now = TICK + 300'000};
+    XdpTransport::LaunchClock launch;
+    launch.set_lead_ns(50'000);
+    EXPECT_TRUE(launch.commit(socket, 1, 60, TICK, TICK));
+    EXPECT_TRUE(launch.flush(socket, phc.clock()).has_value());
+    EXPECT_TRUE(socket.times.empty());
+    EXPECT_TRUE(socket.committed == (std::vector<uint64_t>{1}));
+    EXPECT_EQ(phc.reads, 0);
 }
 
 // A kernel refusing the UMEM's TX metadata is probed once before the open: launch time goes off with the
