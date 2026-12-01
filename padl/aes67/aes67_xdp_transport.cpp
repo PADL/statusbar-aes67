@@ -665,15 +665,21 @@ auto XdpTransport::commit(statusbar::net::EthernetTxSlot const& slot, size_t con
     // time now, since the driver may otherwise reuse the previous frame's. It cannot fail: the socket
     // is open and carries TX metadata.
     if (context_.tx_launch_time()) {
-        uint64_t const departure = phc_clock_ ? departure_ns : 0;  // no PHC: untimed (its reading is 0)
-        (void)context_.tx_set_launch_time(slot.handle, static_cast<int64_t>(launch_clock_.next_now(departure, phc_clock_)));
+        uint64_t const departure = phc_clock_ ? departure_ns : 0;  // no PHC: untimed (the tick's reading is 0)
+        uint64_t const launch = launch_clock_.next(departure, tick_phc_ns_);
+        (void)context_.tx_set_launch_time(slot.handle, static_cast<int64_t>(launch));
+        if (departure != 0 && launch_clock_.lead_ns()) {
+            launch_clock_.note_committed(launch);
+        }
     }
     return context_.tx_commit(slot.handle, length).has_value();  // a full ring frees the frame
 }
 
 void XdpTransport::start_cycle() noexcept
 {
-    // Reap TX completions, hold back the senders' frames, then offer the kernel the rest.
+    // Reap TX completions, hold back the senders' frames, then offer the kernel the rest. The launch
+    // clock is read once here for the tick's commits.
+    tick_phc_ns_ = context_.tx_launch_time() ? statusbar::net::phc_now_ns(phc_clock_) : 0;
     (void)context_.tx_complete();
     refill_tx_pool();
     (void)context_.fill_replenish();
@@ -792,6 +798,9 @@ void XdpTransport::end_tick() noexcept
 {
     bool const ok = context_.tx_flush().has_value();
     tx_health_.record(ok, ok ? 0 : context_.stats().tx_flush_errno);
+    if (context_.tx_launch_time()) {
+        launch_clock_.note_flushed(statusbar::net::phc_now_ns(phc_clock_));  // the NIC has them now: any late?
+    }
     if (reset_socket_stats_.exchange(false, std::memory_order_relaxed)) {
         context_.reset_stats();
     }

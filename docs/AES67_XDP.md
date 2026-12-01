@@ -126,8 +126,9 @@ the module overview in [AES67_MODULE.md](AES67_MODULE.md).
   changes no latency; it lets a receiver's link offset cover the lead plus the network transit
   instead of the sender's jitter as well (AES67-2023 Clause 7.4). A lead of 0 would be past when
   the tick commits the frame (the NIC sends at once, as without launch time), so the lead must cover
-  the time from a frame's departure to its commit; under a tick is fine where the host's commits are
-  early enough, and a frame that misses is counted late.
+  the time from a frame's departure to the tick's kick (`tx_flush`) plus the driver's posting; under a
+  tick is fine where the host kicks early enough. The launch clock is read after the kick, and every
+  frame of the tick whose launch time it has reached is counted late.
 - The NIC honours the time only with the socket's queue in launch-time mode:
   `XdpTransport::settle_launch_time(interface, mode)` lays core's mqprio root
   (`LAUNCH_TIME_QDISC_MAJOR`, every priority mapped away from `QUEUE`) with an offloaded etf on the

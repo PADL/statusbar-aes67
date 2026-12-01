@@ -134,19 +134,45 @@ class XdpTransport final : public Transport
             uint64_t const wanted = lead < 0 || departure_ns == 0 ? 0 : departure_ns + static_cast<uint64_t>(lead);
             return order_.next(wanted, now_ns);
         }
-        /// next() at @p clock's time as read for this commit (net::phc_now_ns(), once), not the tick's start: a frame
-        /// committed after its departure plus lead counts late however far into the tick its commit falls.
-        template <typename Clock>
-        [[nodiscard]] auto next_now(uint64_t const departure_ns, Clock const& clock) noexcept -> uint64_t
+        /// @p launch_ns, a timed frame's time from next(), committed this tick; in commit order the times never go
+        /// back (net::LaunchOrder), so the frames late at the flush are a prefix. Real-time thread.
+        void note_committed(uint64_t const launch_ns) noexcept
         {
-            return next(departure_ns, statusbar::net::phc_now_ns(clock));
+            if (tick_count_ < tick_launches_.size()) {
+                tick_launches_[tick_count_++] = launch_ns;
+            }
         }
+        /// After the tick's kick, the launch clock read once (@p now_ns, 0: none): every frame committed this tick
+        /// whose time it has reached left untimed, counted late. Real-time thread, once a tick.
+        void note_flushed(uint64_t const now_ns) noexcept
+        {
+            auto const committed = std::span{tick_launches_}.first(tick_count_);
+            tick_count_ = 0;
+            auto const late = std::ranges::upper_bound(committed, now_ns) - committed.begin();
+            if (now_ns == 0 || late == 0) {
+                return;
+            }
+            late_.fetch_add(static_cast<uint64_t>(late), std::memory_order_relaxed);
+            uint64_t const behind = now_ns - committed.front();
+            if (behind > max_late_ns_.load(std::memory_order_relaxed)) {
+                max_late_ns_.store(behind, std::memory_order_relaxed);
+            }
+        }
+        /// Frames whose launch time had passed when the NIC was given them (the flush), and the most one was behind.
+        [[nodiscard]] auto launched_late() const noexcept -> uint64_t { return late_.load(std::memory_order_relaxed); }
+        [[nodiscard]] auto max_late_ns() const noexcept -> uint64_t { return max_late_ns_.load(std::memory_order_relaxed); }
         /// The ordering's counters: frames held and late, the largest of each, clock steps.
         [[nodiscard]] auto order() const noexcept -> statusbar::net::LaunchOrder const& { return order_; }
 
       private:
+        /// One tick's timed frames on one socket: past it a frame goes uncounted (a tick sends far fewer).
+        static constexpr size_t MAX_TICK_FRAMES = 256;
         std::atomic<int64_t> lead_ns_{-1};
         statusbar::net::LaunchOrder order_;
+        std::array<uint64_t, MAX_TICK_FRAMES> tick_launches_{};  ///< real-time: this tick's timed launch times
+        size_t tick_count_{0};
+        std::atomic<uint64_t> late_{0};
+        std::atomic<uint64_t> max_late_ns_{0};
     };
 
     /// A send port's frame addressing: fixed at open but for the 802.1Q tag, which set_vlan() replaces
@@ -387,8 +413,8 @@ class XdpTransport final : public Transport
     /// The launch lead in force (nullopt: not yet); the ordering's counters. Any thread.
     [[nodiscard]] auto launch_clock() const noexcept -> LaunchClock const& { return launch_clock_; }
     /// The sending PHC's clock, which stamps an untimed frame and tells whether a frame is late (net::phc_now_ns);
-    /// without one every frame is untimed (0), lead or none. Read on the real-time thread at every commit, so it must
-    /// not be a system call: a mapped clock (CLOCK_MONOTONIC_RAW's vDSO through a PHC fit). Control thread, before ticking.
+    /// without one every frame is untimed (0), lead or none. Read on the real-time thread twice a tick (the tick's start
+    /// and after its kick). Control thread, before ticking.
     void set_phc_clock(statusbar::net::ClockFn phc) noexcept { phc_clock_ = std::move(phc); }
     /// Redirect groups' frames tagged with `vid` (an SR class VID) as well as untagged ones, or untagged
     /// only (nullopt), from the next tick. Control thread; a TCAM too small for it: rules_status().
@@ -584,6 +610,7 @@ class XdpTransport final : public Transport
     RefusalCounter refusals_;  ///< real-time -> any
     LaunchClock launch_clock_;
     statusbar::net::ClockFn phc_clock_{};
+    uint64_t tick_phc_ns_{0};                      ///< real-time: the launch clock as start_cycle() read it, told to each commit()
     std::atomic<bool> reset_socket_stats_{false};  ///< any -> real-time: reset_counters() asked
     std::atomic<int32_t> receive_vid_{-1};         ///< control -> real-time: set_receive_vid(), -1 for none
     std::optional<uint16_t> installed_vid_;        ///< real-time: the VID rules_ were compiled for

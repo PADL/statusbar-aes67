@@ -153,25 +153,24 @@ TEST(aes67_xdp, launch_times_are_now_until_the_lead_is_in_force_then_departure_p
 
 // The launch clock is read at each commit: a frame committed after its departure plus lead (a short lead, a commit
 // late in the tick) counts late, though the tick started before it; one committed in time does not.
-TEST(aes67_xdp, a_frame_committed_past_its_launch_time_counts_late)
+TEST(aes67_xdp, a_frame_given_to_the_nic_after_its_launch_time_counts_late)
 {
     constexpr uint64_t T = 1'800'000'000ULL * 1'000'000'000ULL;
-    uint64_t now = 0;
-    int reads = 0;
-    auto const clock = [&now, &reads] {
-        ++reads;
-        return static_cast<int64_t>(now);
-    };
     XdpTransport::LaunchClock launch;
-    launch.set_lead_ns(25'000);
-    now = T + 10'000;  // committed 10 us into the tick: 15 us to spare
-    EXPECT_EQ(launch.next_now(T, clock), T + 25'000);
+    launch.set_lead_ns(50'000);
+    uint64_t const first = launch.next(T, T);  // both committed in time against the tick's start
+    uint64_t const second = launch.next(T + 20'833, T);
+    launch.note_committed(first);
+    launch.note_committed(second);
     EXPECT_EQ(launch.order().launched_late(), uint64_t{0});
-    now = T + 65'000;  // commits 65 us into the tick: past a 25 us lead's launch time
-    EXPECT_EQ(launch.next_now(T + 10'000, clock), T + 35'000);
-    EXPECT_EQ(launch.order().launched_late(), uint64_t{1});
-    EXPECT_EQ(launch.order().max_late_ns(), uint64_t{30'000});
-    EXPECT_EQ(reads, 2);  // once per commit
+    launch.note_flushed(T + 60'000);  // the kick 60 us into the tick: the first frame's time has passed
+    EXPECT_EQ(launch.launched_late(), uint64_t{1});
+    EXPECT_EQ(launch.max_late_ns(), uint64_t{10'000});
+    launch.note_committed(launch.next(T + 125'000, T + 125'000));
+    launch.note_flushed(T + 160'000);  // the next tick's kick before its frame's time: not late
+    EXPECT_EQ(launch.launched_late(), uint64_t{1});
+    launch.note_flushed(0);  // no clock reading: nothing counted, nothing carried over
+    EXPECT_EQ(launch.launched_late(), uint64_t{1});
 }
 
 // A kernel refusing the UMEM's TX metadata is probed once before the open: launch time goes off with the
