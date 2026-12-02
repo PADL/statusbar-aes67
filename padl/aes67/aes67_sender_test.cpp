@@ -136,6 +136,24 @@ TEST(aes67_sender, a_packet_departs_at_the_time_of_the_tick_that_sends_it)
     EXPECT_TRUE(transport.departures.size() >= 5 && transport.departures.back() == T0 + 6'250'000);
 }
 
+// A sender's launch place moves its packets' departure that far past the tick (its place on the transport); a tick
+// without a time stays untimed, the place not added
+TEST(aes67_sender, a_launch_place_moves_the_departure_past_the_tick)
+{
+    LoopTransport transport;
+    PatternSource source{6};
+    Sender sender{STEREO_L24, source.provider(), transport, "Test"};
+    sender.set_launch_place_ns(62'500);
+    EXPECT_EQ(sender.launch_place_ns(), uint64_t{62'500});
+    EXPECT_TRUE(sender.configure(Destination{.address = IPv4Address{239, 69, 1, 2}, .port = 5004, .payload_type = 98}));
+    constexpr uint64_t T0 = 1'700'000'000'000'000'000ULL;
+    sender.tick(54, T0 + 1'125'000);
+    sender.tick(102, T0 + 2'125'000);
+    EXPECT_TRUE((transport.departures == std::vector<uint64_t>{T0 + 1'187'500, T0 + 2'187'500}));
+    sender.tick(150, 0);
+    EXPECT_TRUE(!transport.departures.empty() && transport.departures.back() == 0);
+}
+
 // A port whose packets another device gathers names the send offset they leave at; else the sender's own is in force
 TEST(aes67_sender, the_send_offset_in_force_is_its_ports_while_it_names_one)
 {

@@ -47,7 +47,9 @@ struct SendPlan
     std::optional<statusbar::ieee::VlanTag> vlan;    ///< the 802.1Q tag; none: untagged
     StreamFormat format;
     uint8_t payload_type{96};
-    uint32_t phase{0};  ///< where the packet grid starts, in frames modulo frames_per_packet
+    uint32_t phase{0};          ///< where the packet grid starts, in frames modulo frames_per_packet
+    uint16_t launch_place{0};   ///< Sender::set_launch_place(): its place among `launch_places`, for a card talker
+    uint16_t launch_places{0};  ///< (which spreads them over its own span); 0: not placed
     /// The PTP grandmaster and domain its ts-refclk names (Sender::grandmaster()) when it is opened; nullopt: not known.
     /// One learnt after configure() reaches a plan only at the next configure(): the Sender reopens nothing for it.
     std::optional<Grandmaster> grandmaster;

@@ -112,6 +112,8 @@ auto Sender::send_plan(Destination const& destination) const noexcept -> SendPla
         .format = format_,
         .payload_type = destination.payload_type,
         .phase = schedule_.phase(),
+        .launch_place = place_,
+        .launch_places = places_,
         .grandmaster = grandmaster_,
     };
 }
@@ -434,7 +436,7 @@ auto Sender::send_packet(rtp::RtpHeader const& header) noexcept -> bool
         supply = render_payload(schedule_.next_index(), format_.frames_per_packet, payload);
         return true;
     };
-    bool const sent = port_->send_rendered_at(header, payload_.size(), render, tick_ns_);
+    bool const sent = port_->send_rendered_at(header, payload_.size(), render, departure_ns());
     Supply const supplied = supply ? *supply : render_payload(schedule_.next_index(), format_.frames_per_packet, payload_);
     if (supplied == Supply::missing) {
         counters_.lost += format_.frames_per_packet;

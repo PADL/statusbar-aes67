@@ -68,6 +68,18 @@ class Sender
     /// configure(), off the real-time thread.
     void set_packet_phase(uint32_t const frames) noexcept { schedule_.set_phase(frames); }
     [[nodiscard]] auto packet_phase() const noexcept -> uint32_t { return schedule_.phase(); }
+    /// With launch time, how far past its tick's time this sender's packets leave (ns): its place among the senders
+    /// on one transport, so a tick's packets spread over the tick instead of leaving as one burst (IEEE 802.1Q-2022
+    /// Clause 34.6.1). The transport adds its lead; an untimed transport ignores it. Before the first tick.
+    void set_launch_place_ns(uint64_t const ns) noexcept { place_ns_ = ns; }
+    /// As set_launch_place_ns(), and its place among `places` senders, which its plan carries to a card talker.
+    void set_launch_place(uint64_t const ns, uint16_t const place, uint16_t const places) noexcept
+    {
+        place_ns_ = ns;
+        place_ = place;
+        places_ = places;
+    }
+    [[nodiscard]] auto launch_place_ns() const noexcept -> uint64_t { return place_ns_; }
     /// The phase that staggers the `k`th sender: (k mod 8) 125 us ticks modulo
     /// the packet (0, 6, ... 42 frames for 1 ms at 48 kHz).
     [[nodiscard]] static constexpr auto stagger_phase(StreamFormat const& format, uint32_t const k) noexcept -> uint32_t
@@ -340,7 +352,13 @@ class Sender
     uint64_t session_id_{0};
     uint64_t session_version_{0};
     std::optional<Grandmaster> grandmaster_;
-    uint64_t tick_ns_{0};  ///< this tick's time: the departure of what it sends
+    uint64_t tick_ns_{0};   ///< this tick's time: the departure of what it sends
+    uint64_t place_ns_{0};  ///< set_launch_place_ns()'s, added to the departure
+    uint16_t place_{0};     ///< set_launch_place()'s place and count, for the plan
+    uint16_t places_{0};
+
+    /// This tick's packets' departure: its time plus the place; 0 (untimed) without a tick time.
+    [[nodiscard]] auto departure_ns() const noexcept -> uint64_t { return tick_ns_ == 0 ? 0 : tick_ns_ + place_ns_; }
     std::atomic<uint32_t> send_offset_;
     uint32_t run_send_offset_{0};            ///< the send offset the frame port's run was given (real-time thread)
     uint32_t port_send_offset_{UINT32_MAX};  ///< the send offset a packet port was last told (real-time thread)
