@@ -312,8 +312,8 @@ class Sender
     void start_run(uint64_t first_index) noexcept;
     /// Stops the frame port's run, if one was started.
     void stop_run() noexcept;
-    /// Tells a packet port its send offset at the first tick and at each change (SendPort::set_send_offset()).
-    void tell_send_offset() noexcept;
+    /// Notifies a packet port of its send offset at the first tick and at each change (SendPort::set_send_offset()).
+    void notify_port_send_offset() noexcept;
     /// Passes a changed send offset on to the frame port's run.
     void follow_send_offset() noexcept;
     /// Writes the packets from the schedule's next index up to `newest` to the frame port, and counts them.

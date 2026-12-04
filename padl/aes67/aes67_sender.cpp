@@ -379,12 +379,12 @@ void Sender::tick(uint64_t const now_index, uint64_t const tick_ns) noexcept
         return;
     }
     if (auto const newest = newest_due(now_index)) {
-        tell_send_offset();
+        notify_port_send_offset();
         send_until(*newest);
     }
 }
 
-void Sender::tell_send_offset() noexcept
+void Sender::notify_port_send_offset() noexcept
 {
     uint32_t const send_offset = send_offset_.load(std::memory_order_relaxed);
     if (send_offset != port_send_offset_) [[unlikely]] {
