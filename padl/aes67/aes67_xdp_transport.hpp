@@ -240,8 +240,8 @@ class XdpTransport final : public Transport
     class RtcpPipe
     {
       public:
-        /// Datagrams held at most (a 16-slot ring); more are dropped and counted.
-        static constexpr size_t DEPTH = 15;
+        /// Datagrams held at most; more are dropped and counted.
+        static constexpr size_t DEPTH = 16;
         /// The longest datagram kept, as long as a kernel socket's; a longer one is dropped and counted.
         static constexpr size_t MAX_DATAGRAM = 1500;
 
@@ -268,7 +268,7 @@ class XdpTransport final : public Transport
         [[nodiscard]] auto dropped() const noexcept -> uint64_t { return dropped_.load(std::memory_order_relaxed); }
 
       private:
-        statusbar::itc::QueuedPipe<Frame, DEPTH + 1> queue_;
+        statusbar::itc::QueuedPipe<Frame, DEPTH> queue_;
         std::atomic<uint64_t> dropped_{0};  ///< written by the real-time thread only
         Endpoint destination_;
 
