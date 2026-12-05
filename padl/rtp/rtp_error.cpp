@@ -13,7 +13,7 @@ auto RtpErrorCategory::message(int const ev) const -> std::string
         case RtpError::field_too_long:
             return "item too long for its wire field";
         case RtpError::unaligned_block:
-            return "extension is not whole 32-bit words";
+            return "extension length not a multiple of 32 bits";
     }
     return "unknown rtp error";
 }
