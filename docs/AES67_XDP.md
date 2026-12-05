@@ -134,7 +134,7 @@ the module overview in [AES67_MODULE.md](AES67_MODULE.md).
   the time from a frame's departure to the tick's kick plus the driver's posting; under a tick is fine
   where the host kicks early enough, and a frame that misses is counted late.
 - The NIC honours the time only with the socket's queue in launch-time mode:
-  `XdpTransport::settle_launch_time(interface, mode)` lays core's mqprio root
+  `XdpTransport::settle_launch_time(interface, mode)` installs core's mqprio root
   (`LAUNCH_TIME_QDISC_MAJOR`, every priority mapped away from `QUEUE`) with an offloaded etf on the
   socket's queue (`net::tc::settle_launch_time_queue`). On igc the first etf and the removal of the
   last each reset the adapter (its PHC time is kept across the reset, `igc_ptp_time_restore`), so a
@@ -144,7 +144,7 @@ the module overview in [AES67_MODULE.md](AES67_MODULE.md).
   has run on an igc yet.
 - `launch_time_queue(tx_queues)` also puts PTP event traffic on `PTP_QUEUE` (2) with 4 TX queues or
   more (`net::tc::PTP_PRIORITY`, ptp4l's `socket_priority 7`), queue 1 idle and the rest on queue 3,
-  as an SR shaper lays them, and keeps its root without launch time: `off` lays the root (a host
+  as an SR shaper assigns them, and keeps its root without launch time: `off` installs the root (a host
   without launch time calls it before the socket opens) and removes only the etf. That default
   order assumes the lowest queue has the highest priority, as on igb and igc (I210 Datasheet Section
   7.2.7.4); an mqprio root of another handle goes first.

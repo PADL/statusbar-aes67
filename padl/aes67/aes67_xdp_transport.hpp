@@ -103,7 +103,7 @@ class XdpTransport final : public Transport
     static constexpr uint32_t TX_FAILING_AFTER = 8;
     /// RTCP ports at most.
     static constexpr size_t MAX_RTCP_PORTS = 64;
-    /// The handle major of the mqprio root launch_time_queue() lays.
+    /// The handle major of the mqprio root launch_time_queue() installs.
     static constexpr uint16_t LAUNCH_TIME_QDISC_MAJOR = 0x9100;
     /// PTP event traffic's own TX queue (net::tc::PTP_PRIORITY) by default, with 4 TX queues or more: queue 1
     /// stays idle, as an SR class B queue would be, and the rest uses the queues past it.
@@ -334,7 +334,7 @@ class XdpTransport final : public Transport
     /// and bit 24 clear, RFC 1112 Section 6.4); the ports accept their own groups' and count the rest unmatched.
     [[nodiscard]] static auto tagged_groups_rule(uint16_t vid) noexcept -> statusbar::net::CompiledRule<32>;
 
-    /// Whether `layout` has a PTP queue that fits `tx_queues` (net::tc::launch_time_mqprio() lays it).
+    /// Whether `layout` has a PTP queue that fits `tx_queues` (net::tc::launch_time_mqprio() installs it).
     [[nodiscard]] static auto ptp_queue_fits(uint16_t const tx_queues, XdpQueueLayout const& layout) noexcept -> bool
     {
         return layout.ptp_queue.has_value() &&
@@ -363,7 +363,7 @@ class XdpTransport final : public Transport
     }
 
     /// `interface`'s qdiscs to `mode` for `layout` (launch_time_queue(), net::tc::settle_launch_time_queue over a
-    /// TcClient): off lays the root without an etf, unsupported looks nothing up; on igc the first etf and the
+    /// TcClient): off installs the root without an etf, unsupported looks nothing up; on igc the first etf and the
     /// last removal reset the adapter. Linux, CAP_NET_ADMIN; off Linux, or without the interface, fails.
     [[nodiscard]] static auto settle_launch_time(
         std::string_view interface, statusbar::net::tc::LaunchTimeMode mode, XdpQueueLayout const& layout = {})
