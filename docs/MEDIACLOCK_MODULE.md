@@ -26,7 +26,7 @@ at rate `fs` is `PtpMediaClock{fs}.index_at(t_d)`, so every rate in a domain sha
 timebase. `TimebaseEstimator` estimates the map by least squares over a window of pairs the
 source supplies (AVTP presentation time and frame count, an RTCP sender report's NTP/RTP
 pair converted to PTP time, a CRF timestamp), detects steps and source restarts, and keeps
-domain time continuous across them: each lock joins the new line to the one in use at that
+domain time continuous across them: each lock joins the new timebase to the one in use at that
 instant, so only the slope changes. With `absolute` set (a followed PTP instance, whose time
 the domain's outputs announce as `mediaclk:direct`) domain time is the source's own time
 instead: a step or new epoch of the source stops the domain (`running` false) until it
@@ -45,13 +45,13 @@ loss of the reference, and the next lock after it or after a source discontinuit
   - `rtp_timestamp(index, offset)` / `index_of_rtp(timestamp, offset, reference)` — RTP timestamps under `mediaclk:direct=<offset>`.
   - `avtp_timestamp(index)` — a sample's AVTP presentation time, mod 2^32 ns.
   - `samples_per_tick()` — samples per 125 µs (AVB class A) tick: 6, 12 or 24.
-- `Timebase` — 32 bytes, trivially copyable: `reference_ns`, `domain_ns`, `rate_offset`, `epoch`, `running`, `locked` (the fit locked to its source: a consumer that reads offsets against the line waits for it), `restarts`.
+- `Timebase` — 32 bytes, trivially copyable: `reference_ns`, `domain_ns`, `rate_offset`, `epoch`, `running`, `locked` (the fit locked to its source: a consumer that reads offsets against the timebase waits for it), `restarts`.
   - `to_domain(t_phc)` / `from_domain(t_d)` — exact within a nanosecond over a day either side of the anchor.
   - `identity()` — domain time is PTP time, not running: the map before a first lock.
 - `ClockSample` — one pair: `reference_ns` (PTP), `count` (frames since the epoch), `rate_hz`, `epoch`.
 - `TimebaseEstimatorParams` — a preset per source kind; `avb_stream()`, `rtcp_sender_reports()`, `crf()`, `crf_follower()`, `phc_pairs()`; `follower(params)` makes any of them a media clock follower (`follow_phase`); `absolute` makes domain time the source's own; `window_span_ns` bounds the window in PTP time as well as in pairs.
 - `TimebaseEstimator` — `feed(sample)` per pair, `update(now_ns)` per pass (true: publish `timebase()`), `status()`;
-  `free_run(now_ns)` stops a follower following (another clock source selected); `retune(now_ns, params)` leaves its source as `free_run()` does and gives it the new source's preset, its line continuous.
+  `free_run(now_ns)` stops a follower following (another clock source selected); `retune(now_ns, params)` leaves its source as `free_run()` does and gives it the new source's preset, its timebase continuous.
 - `TimebaseEstimatorStatus` — `locked`, `holdover`, `reference_present`, `rate_offset_ppm`, `residual_ns`, `last_step_ns`, `steps`, `outliers`, `pairs`.
 
 ## Quick example
@@ -148,7 +148,7 @@ auto domain_index(std::int64_t ptp_now_ns, PtpMediaClock clock) -> std::uint64_t
 - `window_span_ns` drops a pair older than the newest by more than the span, but never below
   `MIN_SPAN_PAIRS` (16) or `lock_pairs` pairs, so one preset fits a sender at any report rate:
   `rtcp_sender_reports()` holds 16 reports at one a second or slower and 1500 at IPMX's 100 a second
-  (VSF TR-10-1 Section 8.10.1), which predicts the line within about 2σ/√N of the reports' noise σ.
+  (VSF TR-10-1 Section 8.10.1), which predicts the timebase within about 2σ/√N of the reports' noise σ.
   Feed every report; do not thin them. With `timeout_intervals` set the reference is lost after
   that many of the window's mean intervals (within `reference_timeout_ns` and
   `reference_timeout_max_ns`; the ceiling under two pairs): `rtcp_sender_reports()` loses an IPMX
@@ -160,24 +160,24 @@ auto domain_index(std::int64_t ptp_now_ns, PtpMediaClock clock) -> std::uint64_t
   `rtcp_sender_reports()` asks 2 spanning 2 s: a 20 ms hiccup in an IPMX sender's reports is two
   outliers, not a restart. A new
   `epoch` or `rate_hz` restarts it without counting a step. Either way the domain runs on
-  its last line (holdover) until the new window locks.
+  its last timebase (holdover) until the new window locks.
 - Residuals are checked once a fit spans `lock_pairs / 8` pairs (at least 3); an outlier
   among the very first pairs makes the next ones look like a step, which restarts the
   window without being counted (only a fit of `lock_pairs` or more counts steps).
-- No pair for `reference_timeout_ns` resets the window: the line after a silence is
+- No pair for `reference_timeout_ns` resets the window: the timebase after a silence is
   fitted from fresh pairs, under the same lock criteria.
-- An `absolute` fit never joins: each lock sets the line to the source's own fitted time
+- An `absolute` fit never joins: each lock sets the timebase to the source's own fitted time
   (the epoch's constant is zero), so its first lock, a step, a new epoch or any re-lock
   moves domain time to the source's, bumping `epoch`. A step or new epoch skips holdover:
   `update()` returns true with `running` false. A silence still holds over.
 - With `keep_lock_on_step` (off by default) an `absolute` fit that confirms a step while locked
-  stays running and locked: the line moves onto the pairs after the step at the rate in force,
+  stays running and locked: the timebase moves onto the pairs after the step at the rate in force,
   in a new epoch, the pairs before it dropped, and the rate is refitted from the pairs after it
   until the window locks again, so a step that also changes the rate is tracked, not detected
   again. `status().step_suspected` is set while pairs are held as a possible step.
 - Before the first lock the map is the identity and, unless `absolute`, the first lock
   joins it, so a fresh domain's index starts near PTP's. When holdover expires `running` goes false but the
-  line is kept, so a later lock still joins it without a jump (unless `absolute`).
+  timebase is kept, so a later lock still joins it without a jump (unless `absolute`).
 - A `follow_phase` fit runs on the identity from the start and never stops: holdover has no end.
   Each lock joins as above with its constant rounded to a whole source frame (under half a frame
   of domain time moves), so the source's events fall on the domain's frame grid (within a
@@ -185,12 +185,12 @@ auto domain_index(std::int64_t ptp_now_ns, PtpMediaClock clock) -> std::uint64_t
   the next lock after a loss or a source discontinuity (a step, a new epoch: a toggled `mr`, a
   rebind), so a new epoch while the source keeps coming is one restart; a lock regained on the same
   source (a residual over the threshold for a pass) is none unless its grid snap moves domain time by
-  over `RESTART_NS` (1 us). So a follower's line restarts exactly when its time moves: a consumer
+  over `RESTART_NS` (1 us). So a follower's timebase restarts exactly when its time moves: a consumer
   toggles `mr` on `restarts` alone. `follow_phase` clears `absolute`.
-  `free_run(now)` drops the window and, once it had locked, joins a line at PTP's rate at `now` in
+  `free_run(now)` drops the window and, once it had locked, joins a timebase at PTP's rate at `now` in
   a new epoch: a restart. Pairs fed afterwards are followed afresh. On a fit that is no follower it
   does nothing. `retune(now, params)` leaves the source the same way and adopts the next source's
-  preset (`follower(params)`, clamped) with the window dropped and the line continuous: one fit
+  preset (`follower(params)`, clamped) with the window dropped and the timebase continuous: one fit
   across a domain's sources. A follower's `running` is true from construction (its outputs always send), so a
   consumer that waits for a lock reads the epoch instead.
 - A pair whose PTP time is not after the newest one is ignored: a step backwards by more

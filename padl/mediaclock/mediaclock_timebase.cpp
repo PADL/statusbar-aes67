@@ -54,7 +54,7 @@ auto TimebaseEstimator::clamped(TimebaseEstimatorParams params) noexcept -> Time
 TimebaseEstimator::TimebaseEstimator(TimebaseEstimatorParams const& params) noexcept
     : params_{clamped(params)}
 {
-    // A follower runs from the start, on the identity line: the first update() publishes it.
+    // A follower runs from the start, on the identity timebase: the first update() publishes it.
     published_.running = params_.follow_phase;
     publish_pending_ = params_.follow_phase;
 }
@@ -124,7 +124,7 @@ void TimebaseEstimator::source_discontinuity() noexcept
     reset_window();
     source_restarted_ = true;  // a follower's next lock is a restart even where it lands
     if (params_.absolute && state_ != State::unlocked) {
-        state_ = State::unlocked;  // the last line is no longer the source's time
+        state_ = State::unlocked;  // the last timebase is no longer the source's time
         published_.running = false;
         publish_pending_ = true;
     }
@@ -230,7 +230,7 @@ auto TimebaseEstimator::follow_after_step(int64_t const now_ns, bool const refit
         return false;
     }
     last_good_ns_ = now_ns;
-    published_ = line();  // the rate as the pairs after the step give it, the epoch kept
+    published_ = locked_timebase();  // the rate as the pairs after the step give it, the epoch kept
     return true;
 }
 
@@ -262,7 +262,7 @@ void TimebaseEstimator::feed(ClockSample const& sample) noexcept
     push(p);
 }
 
-auto TimebaseEstimator::fit_line(Pair const& anchor) noexcept -> bool
+auto TimebaseEstimator::fit_window(Pair const& anchor) noexcept -> bool
 {  // NOLINT(statusbar-block-statements): an ordinary least-squares fit, read as one derivation
     double const n = static_cast<double>(size_);
     double sum_x = 0.0;
@@ -305,7 +305,7 @@ void TimebaseEstimator::refit() noexcept
 {
     pending_ = 0;
     // Centre on the newest pair: integer subtraction first, so nothing loses a nanosecond.
-    fit_valid_ = size_ >= 2 && fit_line(newest());
+    fit_valid_ = size_ >= 2 && fit_window(newest());
     if (fit_valid_) {
         rms_ns_ = rms_residual();
         fit_pairs_ = size_;
@@ -319,7 +319,7 @@ auto TimebaseEstimator::meets_lock() const noexcept -> bool
         rms_ns_ < static_cast<double>(params_.lock_rms_ns) && std::abs(slope_ - 1.0) < params_.lock_rate_ppm * 1e-6;
 }
 
-auto TimebaseEstimator::line() const noexcept -> Timebase
+auto TimebaseEstimator::locked_timebase() const noexcept -> Timebase
 {
     return Timebase{
         .reference_ns = anchor_reference_ns_,
@@ -358,7 +358,7 @@ void TimebaseEstimator::check_reference(int64_t const now_ns) noexcept
     if (!reference_present_ && size_ != 0) {
         reset_window();
     }
-    // A follower that loses the reference it followed restarts its media clock (on the line it holds).
+    // A follower that loses the reference it followed restarts its media clock (on the timebase it holds).
     if (was_present && !reference_present_ && std::exchange(following_, false)) {
         restart();
     }
@@ -390,7 +390,7 @@ auto TimebaseEstimator::publish_locked(int64_t const now_ns, bool const refitted
 {
     bool const joined = state_ != State::locked;
     if (joined) {
-        // Join the new line to the one in use at now_ns (only the slope changes; a follower's phase by under half
+        // Join the new timebase to the one in use at now_ns (only the slope changes; a follower's phase by under half
         // a frame), or adopt the source's own time when absolute.
         domain_constant_ns_ = join_constant(now_ns);
         ++published_.epoch;
@@ -401,7 +401,7 @@ auto TimebaseEstimator::publish_locked(int64_t const now_ns, bool const refitted
         return false;
     }
     last_good_ns_ = now_ns;
-    published_ = line();
+    published_ = locked_timebase();
     return true;
 }
 
@@ -411,7 +411,7 @@ auto TimebaseEstimator::lose_lock(int64_t const now_ns) noexcept -> bool
         state_ = State::holdover;
     }
     if (std::exchange(published_.locked, false)) {
-        publish_pending_ = true;  // the line runs on, no longer locked to its source
+        publish_pending_ = true;  // the timebase runs on, no longer locked to its source
     }
     if (state_ == State::holdover && !params_.follow_phase && (now_ns - last_good_ns_) > params_.holdover_ns) {
         state_ = State::unlocked;
@@ -437,12 +437,12 @@ auto TimebaseEstimator::update(int64_t now_ns) noexcept -> bool
 void TimebaseEstimator::free_run(int64_t const now_ns) noexcept
 {
     if (!params_.follow_phase) {
-        return;  // only a follower leaves its source: another fit's line stays the fit's
+        return;  // only a follower leaves its source: another fit's timebase stays the fit's
     }
     bool const left = state_ != State::unlocked;
     forget_source();
     if (left) {
-        leave_line(now_ns);
+        run_at_reference_rate(now_ns);
     }
 }
 
@@ -457,9 +457,9 @@ void TimebaseEstimator::retune(int64_t const now_ns, TimebaseEstimatorParams con
     params_ = clamped(TimebaseEstimatorParams::follower(params));
 }
 
-void TimebaseEstimator::leave_line(int64_t const now_ns) noexcept
+void TimebaseEstimator::run_at_reference_rate(int64_t const now_ns) noexcept
 {
-    // The line in use at now_ns, on at the reference's own rate in a new epoch; the source must lock afresh.
+    // The timebase in use at now_ns, on at the reference's own rate in a new epoch; the source must lock afresh.
     published_ = Timebase{
         .reference_ns = now_ns,
         .domain_ns = published_.to_domain(now_ns),

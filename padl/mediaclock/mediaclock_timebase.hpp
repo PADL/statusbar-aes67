@@ -85,11 +85,11 @@ struct TimebaseEstimatorParams
     /// reference_timeout_max_ns], and the ceiling while under two pairs are held: a sender's own cadence sets it.
     uint32_t timeout_intervals{0};
     int64_t reference_timeout_max_ns{0};  ///< the ceiling of a cadence-derived timeout, ns
-    int64_t holdover_ns{5'000'000'000};   ///< run on the last line this long after the last good fit, ns
+    int64_t holdover_ns{5'000'000'000};   ///< run on the last timebase this long after the last good fit, ns
     bool absolute{false};                 ///< domain time is the source's own time: each lock re-anchors, not joins
-    /// An absolute fit that confirms a step while locked keeps its lock: the line moves by the step at its rate, in a
+    /// An absolute fit that confirms a step while locked keeps its lock: the timebase moves by the step at its rate, in a
     /// new epoch, the pairs before the step dropped, and its rate is fitted afresh from the pairs after it until the
-    /// window locks again. Off: the line stops at the step until the fit relocks (16 pairs for phc_pairs()).
+    /// window locks again. Off: the timebase stops at the step until the fit relocks (16 pairs for phc_pairs()).
     bool keep_lock_on_step{false};
     /// A media clock follower (clears `absolute`): runs from the start, holds over without end, each lock landing the
     /// source's frames on its frame grid; a loss of the reference, and a lock after it, after a source discontinuity or
@@ -152,9 +152,9 @@ struct TimebaseEstimatorParams
 struct TimebaseEstimatorStatus
 {
     bool locked{false};             ///< the window meets the lock criteria and the reference is present
-    bool holdover{false};           ///< running on the last line after losing lock
+    bool holdover{false};           ///< running on the last timebase after losing lock
     bool reference_present{false};  ///< a pair arrived within reference_timeout_ns
-    double rate_offset_ppm{0.0};    ///< the latest fit's rate offset, else the line's, ppm
+    double rate_offset_ppm{0.0};    ///< the latest fit's rate offset, else the timebase's, ppm
     int64_t residual_ns{0};         ///< the latest fit's RMS residual, ns (0 with no fit)
     int64_t last_step_ns{0};        ///< PTP time of the last step's first pair, ns; 0 for none
     uint32_t steps{0};              ///< steps detected
@@ -164,7 +164,7 @@ struct TimebaseEstimatorStatus
 };
 
 /// Least-squares fit of a domain's time against PTP time over a window of pairs; control thread only, no allocation.
-/// feed() each pair, update() once per pass, and publish timebase() when it returns true. Each lock joins the new line
+/// feed() each pair, update() once per pass, and publish timebase() when it returns true. Each lock joins the new timebase
 /// to the old, so domain time never jumps; an absolute fit re-anchors on the source's time and stops on a step.
 class TimebaseEstimator
 {
@@ -191,17 +191,17 @@ class TimebaseEstimator
     /// no pair for reference_timeout_ns resets the window. True when timebase() should be published.
     [[nodiscard]] auto update(int64_t now_ns) noexcept -> bool;
 
-    /// The current line: identity() before the first lock, running while locked or in holdover (a follow_phase fit's
+    /// The current timebase: identity() before the first lock, running while locked or in holdover (a follow_phase fit's
     /// always).
     [[nodiscard]] auto timebase() const noexcept -> Timebase { return published_; }
 
-    /// A follow_phase fit (else nothing) stops following at now_ns: the line runs on at the reference's rate, continuous,
+    /// A follow_phase fit (else nothing) stops following at now_ns: the timebase runs on at the reference's rate, continuous,
     /// in a new epoch, a restart once it had locked; the window dropped. Pairs fed afterwards are followed afresh.
     void free_run(int64_t now_ns) noexcept;
 
     /// A follow_phase fit (else nothing) leaves its source at now_ns as free_run() does (a restart once it had locked),
     /// then adopts another source kind's preset, clamped as constructed and kept a follower: the old source forgotten
-    /// (window, reference, epoch), the line continuous.
+    /// (window, reference, epoch), the timebase continuous.
     void retune(int64_t now_ns, TimebaseEstimatorParams const& params) noexcept;
 
     /// Lock state, rate offset, residual and step counts as of the last feed() and update().
@@ -232,9 +232,9 @@ class TimebaseEstimator
     void reset_window() noexcept;
     void source_discontinuity() noexcept;
     void refit() noexcept;
-    /// Fits a least-squares line through the window, centred on `anchor`; false, the old line kept, when degenerate.
-    [[nodiscard]] auto fit_line(Pair const& anchor) noexcept -> bool;
-    /// The RMS residual of the window about the fitted line, ns.
+    /// Fits the window by least squares, centred on `anchor`; false, the old fit kept, when degenerate.
+    [[nodiscard]] auto fit_window(Pair const& anchor) noexcept -> bool;
+    /// The RMS residual of the window about the fit, ns.
     [[nodiscard]] auto rms_residual() const noexcept -> double;
     /// Restarts the window when the source's epoch or rate changes, and remembers them.
     void track_source(ClockSample const& sample) noexcept;
@@ -247,27 +247,27 @@ class TimebaseEstimator
     void hold(Pair const& p) noexcept;
     /// Restarts the window from the pairs held: a step when the fit spanned lock_pairs.
     void confirm_step() noexcept;
-    /// keep_lock_on_step's step: the window restarted from the `held` pairs, the line moved onto them at its rate.
+    /// keep_lock_on_step's step: the window restarted from the `held` pairs, the timebase moved onto them at its rate.
     void keep_lock_across_step(size_t held) noexcept;
     /// After keep_lock_across_step(): the window's refit published as it grows, until it locks as before (or loses
-    /// its reference); true when the line changed.
+    /// its reference); true when the timebase changed.
     [[nodiscard]] auto follow_after_step(int64_t now_ns, bool refitted) noexcept -> bool;
     /// The time without a pair after which the reference is absent: fixed, or from the window's cadence.
     [[nodiscard]] auto reference_timeout() const noexcept -> int64_t;
     /// Notes whether the reference is present at `now_ns`; pairs from before a silence are dropped.
     void check_reference(int64_t now_ns) noexcept;
-    /// Publishes the locked line, joining it to the one in use when the lock is new; true when published.
+    /// Publishes the locked timebase, joining it to the one in use when the lock is new; true when published.
     [[nodiscard]] auto publish_locked(int64_t now_ns, bool refitted) noexcept -> bool;
-    /// Goes to holdover, then unlocked once the holdover runs out (a follow_phase fit never); true when the line stopped.
+    /// Goes to holdover, then unlocked once the holdover runs out (a follow_phase fit never); true when the timebase stopped.
     [[nodiscard]] auto lose_lock(int64_t now_ns) noexcept -> bool;
-    /// The domain constant joining the new line to the one in use at `now_ns`: on the source's frame grid when follow_phase.
+    /// The domain constant joining the new timebase to the one in use at `now_ns`: on the source's frame grid when follow_phase.
     [[nodiscard]] auto join_constant(int64_t now_ns) const noexcept -> int64_t;
-    /// A media clock restart: counted in the published line, which update() publishes.
+    /// A media clock restart: counted in the published timebase, which update() publishes.
     void restart() noexcept;
     /// Drops the window: the fit is unlocked until its source locks afresh.
     void forget_source() noexcept;
-    /// free_run()'s new line: the one in use at `now_ns`, at the reference's rate, in a new epoch; a restart.
-    void leave_line(int64_t now_ns) noexcept;
+    /// free_run()'s new timebase: the one in use at `now_ns`, at the reference's rate, in a new epoch; a restart.
+    void run_at_reference_rate(int64_t now_ns) noexcept;
     /// A follower's lock at `now_ns`: a restart unless it regains the source it was following in place.
     void notify_follow_lock(int64_t now_ns) noexcept;
     [[nodiscard]] auto pair_at(size_t i) const noexcept -> Pair const&;
@@ -278,7 +278,7 @@ class TimebaseEstimator
     template <class F>
     void for_each_pair(F const& f) const noexcept;
     [[nodiscard]] auto meets_lock() const noexcept -> bool;
-    [[nodiscard]] auto line() const noexcept -> Timebase;
+    [[nodiscard]] auto locked_timebase() const noexcept -> Timebase;
 
     TimebaseEstimatorParams params_;
     std::array<Pair, MAX_WINDOW_PAIRS> window_{};
@@ -308,7 +308,7 @@ class TimebaseEstimator
     int64_t domain_constant_ns_{0};  // the epoch's constant: domain_ns = source_ns + this; 0 when absolute
     int64_t last_good_ns_{0};
     bool reference_present_{false};
-    bool publish_pending_{false};   // the line changed outside a lock since the last update()
+    bool publish_pending_{false};   // the timebase changed outside a lock since the last update()
     bool following_{false};         // a follower locked to its source and has not lost it since
     bool source_restarted_{false};  // a step or new epoch of the source since the last lock
     bool after_step_{false};        // keep_lock_on_step: locked across a step, the window not yet full again
