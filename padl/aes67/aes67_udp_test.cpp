@@ -649,7 +649,7 @@ auto open_sockets() -> std::vector<int>
 }
 
 /// IP_MULTICAST_LOOP on the socket a UdpTransport on lo opens for a group's sender, or -1.
-auto sender_loop_for(UdpTransport::Options const& options) -> int
+auto sender_multicast_loop(UdpTransport::Options const& options) -> int
 {
     auto transport = UdpTransport::open("lo", options);
     auto const before = open_sockets();
@@ -680,8 +680,8 @@ TEST(aes67_udp, a_group_sender_does_not_loop_its_sends_back)
     }
     EXPECT_EQ(multicast_loop_for(quiet->get()), 0);
     EXPECT_EQ(multicast_loop_for(looped->get()), 1);
-    EXPECT_EQ(sender_loop_for({}), 0);
-    EXPECT_EQ(sender_loop_for({.multicast_loop = true}), 1);
+    EXPECT_EQ(sender_multicast_loop({}), 0);
+    EXPECT_EQ(sender_multicast_loop({.multicast_loop = true}), 1);
     auto rtcp = open_rtcp_socket(*info, {.destination = {.address = group.address, .port = 45025}});
     if (!rtcp) {
         std::println("  skipped the RTCP port: cannot join a group on lo");
