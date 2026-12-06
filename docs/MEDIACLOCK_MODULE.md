@@ -170,6 +170,11 @@ auto domain_index(std::int64_t ptp_now_ns, PtpMediaClock clock) -> std::uint64_t
   (the epoch's constant is zero), so its first lock, a step, a new epoch or any re-lock
   moves domain time to the source's, bumping `epoch`. A step or new epoch skips holdover:
   `update()` returns true with `running` false. A silence still holds over.
+- With `keep_lock_on_step` (off by default) an `absolute` fit that confirms a step while locked
+  stays running and locked: the line moves onto the pairs after the step at the rate in force,
+  in a new epoch, the pairs before it dropped, and the rate is refitted from the pairs after it
+  until the window locks again, so a step that also changes the rate is tracked, not detected
+  again. `status().step_suspected` is set while pairs are held as a possible step.
 - Before the first lock the map is the identity and, unless `absolute`, the first lock
   joins it, so a fresh domain's index starts near PTP's. When holdover expires `running` goes false but the
   line is kept, so a later lock still joins it without a jump (unless `absolute`).
