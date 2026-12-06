@@ -451,6 +451,61 @@ TEST(mediaclock_timebase, an_absolute_fit_jumps_with_its_source)
     EXPECT_TRUE(std::abs(fit.timebase().to_domain(now + PASS_NS) - source.absolute_ns_at(now + PASS_NS)) < 50);
 }
 
+/// phc_pairs() that keeps its lock across a step.
+constexpr auto pairs_kept_across_steps() noexcept -> TimebaseEstimatorParams
+{
+    auto params = TimebaseEstimatorParams::phc_pairs();
+    params.keep_lock_on_step = true;
+    return params;
+}
+
+TEST(mediaclock_timebase, a_fit_that_keeps_its_lock_moves_with_a_step_in_one_new_epoch)
+{
+    TimebaseEstimator fit{pairs_kept_across_steps()};
+    Source source{1'000'000'000, 62'500'000, 10e-6, 100};
+    source.start_at(static_cast<uint64_t>(NOW_NS - 5'000'000'000LL));
+    int64_t now = NOW_NS;
+    run_for(fit, source, now, 10'000 * MS);
+    EXPECT_TRUE(fit.status().locked);
+    constexpr int64_t JUMP_NS = 1'000'000'000LL;
+    source.step(JUMP_NS);
+    bool stayed_running = true;
+    run_for(
+        fit, source, now, 5'000 * MS, [&](Timebase const&, bool) { stayed_running = stayed_running && fit.timebase().running; });
+    EXPECT_TRUE(stayed_running && fit.timebase().locked);
+    EXPECT_EQ(fit.timebase().epoch, uint32_t{2});
+    EXPECT_EQ(fit.status().steps, uint32_t{1});
+    EXPECT_TRUE(std::abs(fit.timebase().to_domain(now + PASS_NS) - source.absolute_ns_at(now + PASS_NS)) < 50);
+}
+
+TEST(mediaclock_timebase, a_step_with_a_rate_change_stays_locked_and_converges_without_another_step)
+{
+    TimebaseEstimator fit{pairs_kept_across_steps()};
+    Source source{1'000'000'000, 62'500'000, 0.0, 100};
+    source.start_at(static_cast<uint64_t>(NOW_NS));
+    int64_t now = NOW_NS;
+    run_for(fit, source, now, 10'000 * MS);
+    EXPECT_TRUE(fit.status().locked);
+    source.step(2'000'000);  // ptp4l's first sync: a step and a new rate together
+    source.set_rate_offset(30e-6);
+    uint32_t epochs = 0;
+    uint32_t last_epoch = fit.timebase().epoch;
+    bool stayed_locked = true;
+    bool suspected = false;
+    run_for(fit, source, now, 10'000 * MS, [&](Timebase const&, bool) {
+        epochs += fit.timebase().epoch != last_epoch ? 1 : 0;  // a step's epoch moves within feed()
+        last_epoch = fit.timebase().epoch;
+        stayed_locked = stayed_locked && fit.timebase().locked;
+        suspected = suspected || fit.status().step_suspected;
+    });
+    EXPECT_TRUE(stayed_locked);
+    EXPECT_TRUE(suspected);
+    EXPECT_EQ(epochs, uint32_t{1});
+    EXPECT_EQ(fit.status().steps, uint32_t{1});
+    EXPECT_TRUE(std::fabs(fit.status().rate_offset_ppm - 30.0) < 0.1);
+    EXPECT_TRUE(std::abs(fit.timebase().to_domain(now + PASS_NS) - source.absolute_ns_at(now + PASS_NS)) < 50);
+}
+
 TEST(mediaclock_timebase, a_new_epoch_keeps_domain_time_continuous)
 {
     TimebaseEstimator fit{TimebaseEstimatorParams::avb_stream()};

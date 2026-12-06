@@ -179,15 +179,59 @@ void TimebaseEstimator::hold(Pair const& p) noexcept
 
 void TimebaseEstimator::confirm_step() noexcept
 {
-    if (fit_pairs_ >= params_.lock_pairs) {  // a shorter fit is restarted, not stepped
+    bool const stepped = fit_pairs_ >= params_.lock_pairs;  // a shorter fit is restarted, not stepped
+    if (stepped) {
         ++steps_;
         last_step_ns_ = held_first_ns_;
     }
     size_t const n = std::min(held_count_, MAX_STEP_PAIRS);
+    if (stepped && params_.keep_lock_on_step && params_.absolute && state_ == State::locked) {
+        keep_lock_across_step(n);
+        return;
+    }
     source_discontinuity();
     for (size_t i = 0; i < n; ++i) {
         push(held_[i]);
     }
+}
+
+void TimebaseEstimator::keep_lock_across_step(size_t const held) noexcept
+{
+    Timebase const kept = published_;
+    reset_window();
+    for (size_t i = 0; i < held; ++i) {
+        push(held_[i]);
+    }
+    published_ = Timebase{
+        .reference_ns = newest().reference_ns,
+        .domain_ns = newest().source_ns,
+        .rate_offset = kept.rate_offset,
+        .epoch = kept.epoch + 1,
+        .running = true,
+        .locked = true,
+        .restarts = kept.restarts};
+    state_ = State::locked;
+    last_good_ns_ = newest().reference_ns;
+    after_step_ = true;
+    publish_pending_ = true;
+}
+
+auto TimebaseEstimator::follow_after_step(int64_t const now_ns, bool const refitted) noexcept -> bool
+{
+    if (!reference_present_) {
+        after_step_ = false;
+        return lose_lock(now_ns);
+    }
+    if (meets_lock()) {
+        after_step_ = false;
+        return publish_locked(now_ns, true);
+    }
+    if (!refitted || !fit_valid_ || fit_pairs_ < check_pairs()) {
+        return false;
+    }
+    last_good_ns_ = now_ns;
+    published_ = line();  // the rate as the pairs after the step give it, the epoch kept
+    return true;
 }
 
 auto TimebaseEstimator::screen_step(Pair const& p) noexcept -> bool
@@ -384,7 +428,9 @@ auto TimebaseEstimator::update(int64_t now_ns) noexcept -> bool
         refit();
     }
     check_reference(now_ns);
-    bool const changed = reference_present_ && meets_lock() ? publish_locked(now_ns, refitted) : lose_lock(now_ns);
+    bool const changed = after_step_         ? follow_after_step(now_ns, refitted)
+        : reference_present_ && meets_lock() ? publish_locked(now_ns, refitted)
+                                             : lose_lock(now_ns);
     return std::exchange(publish_pending_, false) || changed;
 }
 
@@ -446,6 +492,7 @@ auto TimebaseEstimator::status() const noexcept -> TimebaseEstimatorStatus
         .steps = steps_,
         .outliers = outliers_,
         .pairs = static_cast<uint32_t>(size_),
+        .step_suspected = held_count_ != 0,
     };
 }
 
