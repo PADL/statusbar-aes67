@@ -14,6 +14,7 @@
 #include "padl/mediaclock/mediaclock_timebase.hpp"
 #include "padl/rtp/rtp_rtcp_interval.hpp"
 #include "padl/rtp/rtp_rtcp_packet.hpp"
+#include "padl/sdp/sdp_session.hpp"
 #include "statusbar/itc/itc_seqlock_value.hpp"
 #include "statusbar/sg14/inplace_function.h"
 #include "statusbar/status/status.hpp"
@@ -100,6 +101,9 @@ struct RtcpStats
     std::string remote_cname;
     bool remote_bye{false};
     std::optional<SenderReportTime> remote_sr;  ///< receiver: the stream's latest IPMX-form SR
+    /// Receiver: the clock the ts-refclk of that SR's IPMX Info Block names (VSF TR-10-1 Section 8.7), set with remote_sr;
+    /// nullopt when the block gives no ts-refclk.
+    std::optional<sdp::PtpReference> remote_reference;
 };
 
 /// When a sender's SRs go.

@@ -620,7 +620,8 @@ void RtcpSession::notify_sender_report(rtp::RtcpSenderReport const& sr, uint64_t
 {
     // The Info Block says the time field is the sender's Internal Clock, PTP truncated (VSF TR-10-1 Section 8.7);
     // whether that clock is PTP's is its ts-refclk's to say, which the handler checks.
-    if (!rtp::parse_ipmx_info_block(sr.extension)) {
+    auto const block = rtp::parse_ipmx_info_block(sr.extension);
+    if (!block) {
         return;
     }
     auto const ptp_ns =
@@ -628,6 +629,7 @@ void RtcpSession::notify_sender_report(rtp::RtcpSenderReport const& sr, uint64_t
     if (!ptp_ns) {
         return;
     }
+    stats_.remote_reference = block->ts_refclk.empty() ? std::nullopt : std::optional{sdp::ts_refclk_reference(block->ts_refclk)};
     stats_.remote_sr = SenderReportTime{.rtp_timestamp = sr.info.rtp_timestamp.get(), .ptp_ns = *ptp_ns, .arrival_ns = now_ns};
     if (options_.on_sender_report) {
         options_.on_sender_report(*stats_.remote_sr);
