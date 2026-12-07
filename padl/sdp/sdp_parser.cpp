@@ -877,4 +877,14 @@ auto parse_origin_line(std::string_view const value, Session& session) -> status
     return statusbar::success();
 }
 
+auto ts_refclk_reference(std::string_view const value) -> PtpReference
+{
+    if (value.starts_with("ptp=")) {
+        if (auto parsed = parse_ptp_reference(value)) {
+            return std::move(*parsed);  // a canonical one keeps no text: nothing allocated
+        }
+    }
+    return PtpReference{.version = PtpVersion::other, .text = std::string{value}};
+}
+
 }  // namespace padl::sdp

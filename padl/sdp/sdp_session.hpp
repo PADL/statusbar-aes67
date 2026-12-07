@@ -442,6 +442,10 @@ struct Session
 /// deletion, which may carry only that line. On failure `session` is unchanged.
 [[nodiscard]] auto parse_origin_line(std::string_view value, Session& session) -> statusbar::Status;
 
+/// The clock an `a=ts-refclk:` value (after the colon) names, as parse() reads a `ptp=` one (RFC 7273 Section 4.8);
+/// another source (`localmac=`, `ntp=`) or a malformed `ptp=` value names none: PtpVersion::other, kept as `text`.
+[[nodiscard]] auto ts_refclk_reference(std::string_view value) -> PtpReference;
+
 /// The text an `a=ts-refclk:` line carries for `clock` ("ptp=IEEE1588-2008:<EUI-64>:<domain>",
 /// "ptp=IEEE802.1AS-2011:<EUI-64>" or "ptp=<version>:traceable"), as to_string() writes it; a reference with no
 /// canonical form (another version, no grandmaster) as read (`text`); empty when it has neither.
