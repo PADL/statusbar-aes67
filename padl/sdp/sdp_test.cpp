@@ -709,6 +709,22 @@ TEST(sdp_ts_refclk, the_same_grandmaster_in_the_same_domain_is_the_same_clock)
     EXPECT_FALSE(ours.same_clock(PtpReference{}));
 }
 
+// RFC 7273 Section 4.8: a lone ts-refclk value (an IPMX Info Block's) reads as a line does; another source names no clock
+TEST(sdp_ts_refclk, a_lone_value_names_its_ptp_clock_or_none)
+{
+    auto const gm = ieee::eui64_from_string("00-1D-C1-FF-FE-10-6C-16");
+    auto const named = ts_refclk_reference("ptp=IEEE1588-2008:00-1D-C1-FF-FE-10-6C-16:3");
+    EXPECT_TRUE(named.same_clock(PtpReference{.grandmaster = gm, .domain = 3}));
+    EXPECT_FALSE(named.same_clock(PtpReference{.grandmaster = gm}));
+    EXPECT_TRUE(ts_refclk_reference("ptp=IEEE1588-2008:traceable").traceable);
+    for (std::string_view const unnamed : {"localmac=00-20-FC-32-2F-40", "ptp=IEEE1588-2008:not-an-eui", "ptp=PTPv9:x"}) {
+        auto const reference = ts_refclk_reference(unnamed);
+        EXPECT_TRUE(reference.version == PtpVersion::other && !reference.grandmaster && !reference.traceable);
+        EXPECT_FALSE(reference.same_clock(PtpReference{.grandmaster = gm}));
+        EXPECT_EQ(reference.text, std::string{unnamed});
+    }
+}
+
 TEST(sdp_ts_refclk, ieee_802_1as_and_ieee_1588_in_domain_zero_are_one_clock)
 {
     auto const gm = ieee::eui64_from_string("00-1D-C1-FF-FE-10-6C-16");

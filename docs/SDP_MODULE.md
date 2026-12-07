@@ -28,7 +28,7 @@ level; the `Session::effective_*()` accessors resolve them (media level wins).
 - `PtpVersion` — `ieee1588_2002`, `ieee1588_2008`, `ieee1588_2019`, `ieee802_1as`, `other`; `ptp_version_name()`.
 - `ReferenceClocks` — one level's `ts-refclk` lines: the PTP references and the other sources (up to `MAX` each); `ReferenceClocks::of()`, `PtpReference::naming()` build a sender's.
 - `Session::effective_clocks()`, `Session::names_clock()`, `PtpReference::same_clock()` — the references in force for a media, and whether one of them names a given clock (AES67-2023 Clause 8.2).
-- `ts_refclk_value()`, `media_clock_value()` — the text after `a=ts-refclk:` and `a=mediaclk:`, as written; the IPMX Info Block carries the same strings. `localmac_value()` — `localmac=` with a MAC (RFC 7273 Section 4.8; VSF TR-10-1 Section 10.4), for `ReferenceClocks::other`.
+- `ts_refclk_value()`, `media_clock_value()` — the text after `a=ts-refclk:` and `a=mediaclk:`, as written; the IPMX Info Block carries the same strings. `ts_refclk_reference()` reads one such value back (an Info Block's): a `ptp=` one as `parse()` does, any other naming no clock. `localmac_value()` — `localmac=` with a MAC (RFC 7273 Section 4.8; VSF TR-10-1 Section 10.4), for `ReferenceClocks::other`.
 - `Media::ipmx` — the primary format's fmtp declares `IPMX` (VSF TR-10-1 Section 10.1).
 - `channel_order_channels()` — the channels an ST 2110-30 channel order names, or nullopt for another form.
 - `SdpError` — `enum class`, category `padl.sdp`.
@@ -55,7 +55,7 @@ auto ptp_offset(std::string_view text) -> std::optional<uint32_t>
 ## Headers
 
 - `padl/sdp/sdp.hpp` — the module header: the two below.
-- `padl/sdp/sdp_session.hpp` — the session types, `parse()`, `parse_origin_line()`, `to_string()`, `ts_refclk_value()`, `media_clock_value()`.
+- `padl/sdp/sdp_session.hpp` — the session types, `parse()`, `parse_origin_line()`, `ts_refclk_reference()`, `to_string()`, `ts_refclk_value()`, `media_clock_value()`.
 - `padl/sdp/sdp_error.hpp` — `SdpError`, `sdp_error_category()`, `make_error_code()`.
 
 ## Dependencies
