@@ -46,7 +46,8 @@ schedules, the IPMX sender report, intervals, jitter and the CNAME; the module o
 - A receiver's session records the pair from each of the stream's SRs that carries the IPMX
   Info Block (`RtcpStats::remote_sr`, `RtcpSessionOptions::on_sender_report`); an SR
   without it gives no pair (its field may be RFC 3550's wall clock). Whether the pair's time is the receiver's
-  PTP is the sender's `ts-refclk`'s to say, which the handler checks.
+  PTP is the sender's `ts-refclk`'s to say, which the handler checks: the SDP's, and the Info Block's own, set
+  beside the pair as `RtcpStats::remote_reference` (`sdp::ts_refclk_reference()`; nullopt when the block gives none).
 - The Info Block's strings are the SDP's (the first of `Sender::references()`, `ptp=` or `localmac=`;
   `media_clock_value()` of `Sender::media_clock()`); `measuredsamplerate` is the
   nominal rate in PTP time, `round(fs * (1 + r))` in a domain of rate offset r, kept

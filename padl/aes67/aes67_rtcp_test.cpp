@@ -250,14 +250,18 @@ auto make_sr(uint32_t const ssrc, uint64_t const ptp_ns) -> std::vector<uint8_t>
 
 /// An SR in the IPMX form (its Info Block says the time field is PTP time) pairing `rtp_timestamp`
 /// with `ptp_ns`.
-auto make_ipmx_sr(uint32_t const ssrc, uint64_t const ptp_ns, uint32_t const rtp_timestamp) -> std::vector<uint8_t>
+auto make_ipmx_sr(
+    uint32_t const ssrc,
+    uint64_t const ptp_ns,
+    uint32_t const rtp_timestamp,
+    std::string_view const ts_refclk = "ptp=IEEE1588-2008:traceable") -> std::vector<uint8_t>
 {
     auto const truncated = padl::rtp::ptp_truncated_from_ns(ptp_ns);
     padl::rtp::SenderInfo info{};
     info.ntp_msw = truncated.seconds;
     info.ntp_lsw = truncated.nanoseconds;
     info.rtp_timestamp = rtp_timestamp;
-    padl::rtp::IpmxInfoBlock const block{.version = 1, .ts_refclk = "ptp=IEEE1588-2008:traceable", .mediaclk = "sender"};
+    padl::rtp::IpmxInfoBlock const block{.version = 1, .ts_refclk = ts_refclk, .mediaclk = "sender"};
     std::vector<uint8_t> extension(padl::rtp::ipmx_info_block_size(block));
     (void)padl::rtp::serialize_ipmx_info_block(block, extension);
     std::array<uint8_t, 256> out{};
@@ -1064,6 +1068,40 @@ TEST(aes67_rtcp, a_foreign_domain_input_waits_for_a_sender_report)
     EXPECT_FALSE(receiver.offset().has_value());
     EXPECT_EQ(placed.size(), size_t{1});
     EXPECT_EQ(receiver.receive_state().ssrc, uint32_t{0xBEEF});
+}
+
+// VSF TR-10-1 Section 8.7: the clock an IPMX SR's time is on is the one its Info Block's ts-refclk names, given beside
+// the pair so the handler can check it; a block without one leaves it unset
+TEST(aes67_rtcp, an_ipmx_sr_gives_the_clock_its_info_block_names)
+{
+    FakeTransport transport;
+    Receiver receiver{STEREO_L24, [](uint64_t, uint32_t, std::span<uint8_t const>) {}, transport};
+    receiver.set_sender_clock(true);
+    auto described = stream_session(GROUP);
+    described.media[0].media_clock = padl::sdp::MediaClock::sender();
+    EXPECT_TRUE(receiver.configure(described).has_value());
+    std::vector<std::optional<padl::sdp::PtpReference>> seen;
+    auto opts = options("bridge@10.0.0.2", 5 * MS);
+    RtcpSession* open = nullptr;
+    opts.on_sender_report = [&](SenderReportTime const&) { seen.push_back(open->stats().remote_reference); };
+    auto session = std::move(*RtcpSession::open_receiver(receiver, transport, std::move(opts)));
+    open = session.get();
+    transport.rtp_in.push_back(rtp_packet(0, 0, 0x5EED));
+    receiver.drain(48);  // its SSRC learnt: only its reports count
+    session->tick(T0);
+    transport.rtcp_in.push_back(make_ipmx_sr(0x5EED, T0 + MS, 0, "ptp=IEEE1588-2008:00-1D-C1-FF-FE-10-6C-16:3"));
+    session->tick(T0 + (2 * MS));
+    transport.rtcp_in.push_back(make_ipmx_sr(0x5EED, T0 + (3 * MS), 48, "localmac=00-20-FC-32-2F-40"));
+    session->tick(T0 + (4 * MS));
+    transport.rtcp_in.push_back(make_ipmx_sr(0x5EED, T0 + (5 * MS), 96, ""));
+    session->tick(T0 + (6 * MS));
+
+    auto const gm = statusbar::ieee::eui64_from_string("00-1D-C1-FF-FE-10-6C-16");
+    EXPECT_EQ(seen.size(), size_t{3});
+    EXPECT_TRUE(seen.size() == 3 && seen[0] && seen[0]->same_clock(padl::sdp::PtpReference{.grandmaster = gm, .domain = 3}));
+    EXPECT_TRUE(seen.size() == 3 && seen[1] && seen[1]->version == padl::sdp::PtpVersion::other && !seen[1]->grandmaster);
+    EXPECT_TRUE(seen.size() == 3 && !seen[2]);
+    EXPECT_FALSE(session->stats().remote_reference.has_value());
 }
 
 TEST(aes67_rtcp, receiver_jitter_follows_rfc_3550_appendix_a8)
