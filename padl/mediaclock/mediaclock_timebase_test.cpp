@@ -377,6 +377,32 @@ TEST(mediaclock_timebase, crf_pairs_lock_in_a_quarter_second)
     EXPECT_TRUE(std::fabs(status.rate_offset_ppm + 40.0) < 0.1);
 }
 
+// IEEE 1722-2016 4.4.4.7: a hold (ClockSample::hold) is no pair, but the reference is there: a fit fed holds alone for
+// 700 ms keeps its window, its lock and the reference, where one fed nothing loses the reference after 100 ms.
+TEST(mediaclock_timebase, a_hold_keeps_the_reference_present_and_the_lock)
+{
+    for (bool const holds : {true, false}) {
+        TimebaseEstimator fit{TimebaseEstimatorParams::crf()};
+        Source source{48000, 96, -40e-6, 1'000};
+        int64_t now = NOW_NS;
+        run_for(fit, source, now, 1'000 * MS);
+        EXPECT_TRUE(fit.status().locked && fit.status().reference_present);
+        uint32_t const pairs = fit.status().pairs;
+        bool kept = true;
+        for (int64_t const end = now + (700 * MS); now < end; now += 10 * MS) {
+            if (holds) {
+                fit.feed(ClockSample::hold(static_cast<uint64_t>(now)));
+            }
+            (void)fit.update(now);
+            kept = kept && fit.status().locked && fit.status().reference_present;
+        }
+        EXPECT_EQ(kept, holds);
+        EXPECT_EQ(fit.status().pairs, holds ? pairs : uint32_t{0});
+    }
+    EXPECT_TRUE(ClockSample::hold(1).is_hold());
+    EXPECT_FALSE((ClockSample{.reference_ns = 1, .count = 0, .rate_hz = 0}.is_hold()));
+}
+
 TEST(mediaclock_timebase, phc_pairs_lock_within_a_second)
 {
     TimebaseEstimator fit{TimebaseEstimatorParams::phc_pairs()};

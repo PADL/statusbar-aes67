@@ -61,8 +61,19 @@ struct ClockSample
 {
     uint64_t reference_ns{0};  ///< PTP time of frame `count`, ns
     uint64_t count{0};         ///< frames since the epoch began
-    uint32_t rate_hz{0};       ///< the source's nominal rate; 0 makes the pair ignored
+    uint32_t rate_hz{0};       ///< the source's nominal rate; 0 makes the pair ignored (a hold excepted)
     uint32_t epoch{0};         ///< changes when count restarts
+
+    /// The count of a hold: no pair, the source's timestamps withheld as uncertain at reference_ns.
+    static constexpr uint64_t HOLD_COUNT = ~uint64_t{0};
+
+    /// A hold at PTP time @p reference_ns: the source is there, its timestamps uncertain (IEEE 1722-2016
+    /// Clause 4.4.4.7, tu): the fit keeps its window and lock and takes no pair (TimebaseEstimator::feed).
+    [[nodiscard]] static constexpr auto hold(uint64_t const reference_ns) noexcept -> ClockSample
+    {
+        return ClockSample{.reference_ns = reference_ns, .count = HOLD_COUNT};
+    }
+    [[nodiscard]] constexpr auto is_hold() const noexcept -> bool { return rate_hz == 0 && count == HOLD_COUNT; }
 };
 
 static_assert(sizeof(ClockSample) == 24);
@@ -184,7 +195,8 @@ class TimebaseEstimator
 
     /// Record one pair: a new epoch or rate resets the window; once a fit spans lock_pairs / 8 (at
     /// least 3), a residual over the step threshold is held and step_pairs in a row restart the
-    /// window from them (a step, if the fit spanned lock_pairs).
+    /// window from them (a step, if the fit spanned lock_pairs). A hold (ClockSample::hold) is no
+    /// pair: the reference stays present to its time, the window and the lock as they are.
     void feed(ClockSample const& sample) noexcept;
 
     /// Refit if pairs arrived, then move between locked, holdover and unlocked at PTP time now_ns;
@@ -239,6 +251,8 @@ class TimebaseEstimator
     /// Restarts the window when the source's epoch or rate changes, and remembers them.
     void track_source(ClockSample const& sample) noexcept;
     /// Accepts a pair's reference time; false when out of order or repeated.
+    /// A hold at @p reference_ns: the reference followed stays present to that time; no pair is taken.
+    void hold_reference(int64_t reference_ns) noexcept;
     [[nodiscard]] auto accept_reference(int64_t reference_ns) noexcept -> bool;
     /// Holds a pair off the fit when its residual says it may be a step; true when it was held.
     [[nodiscard]] auto screen_step(Pair const& p) noexcept -> bool;

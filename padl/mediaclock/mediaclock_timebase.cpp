@@ -152,6 +152,14 @@ void TimebaseEstimator::track_source(ClockSample const& sample) noexcept
     source_rate_hz_ = sample.rate_hz;
 }
 
+void TimebaseEstimator::hold_reference(int64_t const reference_ns) noexcept
+{
+    // Only a reference already followed is held: a hold before the first pair brings nothing to keep.
+    if (have_reference_ && reference_ns > last_reference_ns_) {
+        last_reference_ns_ = reference_ns;
+    }
+}
+
 auto TimebaseEstimator::accept_reference(int64_t const reference_ns) noexcept -> bool
 {
     if (have_reference_ && reference_ns <= last_reference_ns_) {
@@ -250,6 +258,10 @@ auto TimebaseEstimator::screen_step(Pair const& p) noexcept -> bool
 
 void TimebaseEstimator::feed(ClockSample const& sample) noexcept
 {
+    if (sample.is_hold()) {
+        hold_reference(static_cast<int64_t>(sample.reference_ns));
+        return;
+    }
     if (sample.rate_hz == 0) {
         return;
     }
