@@ -208,9 +208,47 @@ class UdpRtcpPort final : public RtcpPort
     };
 }
 
-/// A send socket's route and marking: out of `interface` with `ttl` (a group looped back to this host when `loop`, a
-/// unicast destination by IP_UNICAST_IF and from its address when `bind_source`), then `dscp`; a unicast socket then
-/// gets priority 0, so its DSCP never puts it in an SR class's queue (AES67-2023 Annex C.1.2).
+/// Sends to a group leave from `interface`'s address, the one the SDP's origin and source-filter name (IP_MULTICAST_IF
+/// with ip_mreqn, ip(7)). Without it a socket bound to the group gets the route's source, another interface's when this
+/// one's addresses are all link scope.
+[[nodiscard]] auto set_multicast_source(int const fd, InterfaceInfo const& interface) noexcept -> statusbar::Status
+{
+#if defined(__linux__)
+    ip_mreqn request{};
+    request.imr_address = statusbar::net::ipv4_sockaddr_in(interface.address).sin_addr;
+    request.imr_ifindex = static_cast<int>(interface.index);
+    if (::setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &request, sizeof(request)) != 0) {
+        return statusbar::failure(statusbar::net::errno_code());
+    }
+#else
+    (void)fd;
+    (void)interface;
+#endif
+    return statusbar::success();
+}
+
+/// A send socket's route: to a group out of `interface` from its address with `ttl`, looped back to this host when
+/// `loop`; to a unicast destination by IP_UNICAST_IF with `ttl`, and from the interface's address when `bind_source`.
+[[nodiscard]] auto route_send(
+    int const fd,
+    InterfaceInfo const& interface,
+    bool const multicast,
+    uint8_t const ttl,
+    bool const bind_source,
+    bool const loop) noexcept -> statusbar::Status
+{
+    if (multicast) {
+        auto const routed = statusbar::net::set_multicast_send(fd, interface.index, ttl, loop);
+        return routed ? set_multicast_source(fd, interface) : routed;
+    }
+    if (auto routed = statusbar::net::set_unicast_send(fd, AF_INET, interface.index, ttl); !routed) {
+        return routed;
+    }
+    return bind_source ? bind_to(fd, {.address = interface.address, .port = 0}) : statusbar::success();
+}
+
+/// A send socket's route (route_send()) and marking, `dscp`; a unicast socket then gets priority 0, so its DSCP never
+/// puts it in an SR class's queue (AES67-2023 Annex C.1.2).
 [[nodiscard]] auto prepare_send(
     int const fd,
     InterfaceInfo const& interface,
@@ -221,15 +259,8 @@ class UdpRtcpPort final : public RtcpPort
     bool const loop) noexcept -> statusbar::Status
 {
     bool const multicast = destination.is_multicast();
-    auto const routed = multicast ? statusbar::net::set_multicast_send(fd, interface.index, ttl, loop)
-                                  : statusbar::net::set_unicast_send(fd, AF_INET, interface.index, ttl);
-    if (!routed) {
+    if (auto routed = route_send(fd, interface, multicast, ttl, bind_source, loop); !routed) {
         return routed;
-    }
-    if (!multicast && bind_source) {
-        if (auto bound = bind_to(fd, {.address = interface.address, .port = 0}); !bound) {
-            return bound;
-        }
     }
     if (auto set = statusbar::net::set_dscp(fd, AF_INET, dscp); !set) {
         return set;

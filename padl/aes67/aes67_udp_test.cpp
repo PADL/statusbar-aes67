@@ -363,6 +363,7 @@ TEST(aes67_udp, an_rtcp_port_sends_to_and_receives_from_its_group)
         return;
     }
     EXPECT_EQ(bytes, (std::vector<uint8_t>{packet.begin(), packet.end()}));
+    EXPECT_TRUE(source.address == (*transport)->local_address());  // the SDP's origin, not the route's source
     EXPECT_EQ(source.port, uint16_t{45101});
     EXPECT_EQ((*b)->dropped(), uint64_t{0});
 }
@@ -718,6 +719,7 @@ TEST(aes67_udp, a_group_s_datagrams_leave_from_its_port)
         return;
     }
     EXPECT_EQ(batch[0].source.port, group.port);
+    EXPECT_TRUE(batch[0].source.address == info->address);
     std::array<uint8_t, 16> echo{};
     EXPECT_EQ(::recv(fd->get(), echo.data(), echo.size(), MSG_DONTWAIT), -1);  // nothing for the send socket
 }
@@ -734,6 +736,45 @@ TEST(aes67_udp, a_source_specific_group_is_joined_on_loopback)
         return;
     }
     EXPECT_FALSE((*transport)->open_receive_from(group, IPv4Address{239, 1, 1, 1}).has_value());
+}
+
+namespace {
+
+/// The source address IP_MULTICAST_IF gives `fd`'s sends to a group (0.0.0.0: the route's), or 255.255.255.255 when it
+/// cannot be read.
+auto multicast_source_for(int const fd) -> IPv4Address
+{
+    in_addr address{};
+    socklen_t length = sizeof(address);
+    if (::getsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &address, &length) != 0) {
+        return IPv4Address{255, 255, 255, 255};
+    }
+    return IPv4Address{ntohl(address.s_addr)};
+}
+
+}  // namespace
+
+// A group's RTP and RTCP sockets send from the interface's address, the one the SDP's origin and source-filter name:
+// bound to the group, they would otherwise send from the route's source, another interface's when this one's
+// addresses are all link scope (RFC 3550 Section 6, RFC 4570).
+TEST(aes67_udp, a_group_s_sockets_send_from_the_interface_address)
+{
+    auto transport = UdpTransport::open("lo");
+    auto info = find_interface("lo");
+    EXPECT_TRUE(transport.has_value() && info.has_value());
+    if (!transport || !info) {
+        return;
+    }
+    EXPECT_TRUE((*transport)->local_address() == info->address);
+    auto rtp = open_send_socket(*info, {.destination = {.address = own_group(), .port = 45026}});
+    EXPECT_TRUE(rtp.has_value());
+    EXPECT_TRUE(rtp && multicast_source_for(rtp->get()) == info->address);
+    auto rtcp = open_rtcp_socket(*info, {.destination = {.address = own_group(), .port = 45027}});
+    if (!rtcp) {
+        std::println("  skipped the RTCP port: cannot join a group on lo");
+        return;
+    }
+    EXPECT_TRUE(multicast_source_for((*rtcp)->fd()) == info->address);
 }
 
 TEST_MAIN(padl_aes67, aes67_udp_test)

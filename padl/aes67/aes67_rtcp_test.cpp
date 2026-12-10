@@ -1201,8 +1201,7 @@ TEST(aes67_rtcp, sr_rr_and_bye_round_trip_over_udp_loopback)
     sender.set_send_offset(0);
     EXPECT_TRUE(sender.configure(Destination{.address = group.address, .port = group.port, .ttl = 1}).has_value());
     Receiver receiver{STEREO_L24, {}, **transport};
-    auto described = *sender.session();
-    described.media[0].source_filter.reset();  // the kernel may pick a routed source, not lo's
+    auto const described = *sender.session();  // its source-filter names the origin: RTP and RTCP must come from it
     if (!receiver.configure(described)) {
         std::println("  skipped: cannot join a group on lo");
         return;
@@ -1234,6 +1233,7 @@ TEST(aes67_rtcp, sr_rr_and_bye_round_trip_over_udp_loopback)
         std::println("  skipped: the host does not route multicast on lo");
         return;
     }
+    EXPECT_TRUE(receiver.receive_state().source == statusbar::ip::parse_ipv4(described.origin_address));
     auto const& received = (*listener)->stats();
     EXPECT_EQ(received.remote_cname, std::string{"talker@127.0.0.1"});
     EXPECT_EQ(received.remote_ssrc, sender.ssrc());
