@@ -120,13 +120,21 @@ its `FrameSend` (both null for a packet port, and constant for the port's life).
   own streams (a bench looping an output back into an input) opens the transport with
   `UdpTransportOptions::multicast_loop`. A loopback interface returns the datagrams either way.
   `XdpTransport` writes frames past the IP stack, so nothing it sends loops back.
+- A group's send sockets, RTP and RTCP alike, are bound to the group, so the kernel has no
+  bound source address; they name the interface's (`InterfaceInfo::address`, the SDP's origin
+  and source-filter address, and `XdpTransport`'s frames' source) in `IP_MULTICAST_IF`'s
+  `ip_mreqn` with the index. Without it the route chooses the source, and when the
+  interface's addresses are all link scope (169.254/16) and the group is not link-local
+  (239.69/16), Linux's `inet_select_addr()` takes a universe-scope address from another
+  interface: the management network's address on the media network.
 - An RTCP port is one socket for both directions. For a group it is bound to the group at
-  the RTCP port, joined, and sends there with loopback on, so a session receives its own
-  reports and must skip its own SSRC; for a unicast peer it is bound to `RtcpOptions::local`
-  (by default this address at the destination port), without `SO_REUSEADDR`, leaves as its
-  stream's socket does (by the interface, with `RtcpOptions::ttl`, at socket priority 0),
-  and sends to the peer: a second port on the same unicast address and port is refused
-  (`address_in_use`) rather than splitting the reports between the two.
+  the RTCP port, joined, and sends there from the interface's address with loopback on, so
+  a session receives its own reports and must skip its own SSRC; for a unicast peer it is
+  bound to `RtcpOptions::local` (by default this address at the destination port), without
+  `SO_REUSEADDR`, leaves as its stream's socket does (by the interface, with
+  `RtcpOptions::ttl`, at socket priority 0), and sends to the peer: a second port on the
+  same unicast address and port is refused (`address_in_use`) rather than splitting the
+  reports between the two.
 
 ## Streams under SRP
 
