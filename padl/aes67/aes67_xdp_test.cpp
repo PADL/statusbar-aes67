@@ -65,8 +65,10 @@ struct KickRecorder
     bool busy_poll{false};
     bool refuse_commit{false};      ///< one-shot: the next tx_commit() finds the ring full
     Flush next_flush{Flush::kick};  ///< one-shot: back to kick after the next tx_flush()
+    int transient_errno{EAGAIN};    ///< what a transient refusal leaves in tx_flush_errno
     std::vector<int64_t> times;
     std::vector<uint64_t> committed;
+    std::vector<uint64_t> cancelled;  ///< frames freed uncommitted (tx_cancel)
     net::XdpSocketStats socket_stats{};
 
     [[nodiscard]] auto tx_launch_time() const noexcept -> bool { return launch_time; }
@@ -83,9 +85,15 @@ struct KickRecorder
         committed.push_back(handle);
         return success();
     }
+    [[nodiscard]] auto tx_cancel(uint64_t const handle) -> Status
+    {
+        cancelled.push_back(handle);
+        return success();
+    }
     [[nodiscard]] auto tx_flush() -> Status
     {
         Flush const flush = std::exchange(next_flush, Flush::kick);
+        socket_stats.tx_flush_errno = flush == Flush::transient ? transient_errno : socket_stats.tx_flush_errno;
         socket_stats.tx_flush_skipped += flush == Flush::skipped ? 1U : 0U;
         socket_stats.tx_flush_count += flush == Flush::skipped ? 0U : 1U;
         socket_stats.tx_flush_transient += flush == Flush::transient ? 1U : 0U;
@@ -317,6 +325,100 @@ TEST(aes67_xdp, a_busy_polled_queue_s_frames_are_checked_at_the_commit_only)
     EXPECT_TRUE(launch.flush(socket, phc.clock()).has_value());
     EXPECT_EQ(phc.reads, 0);
     EXPECT_EQ(launch.kick_check().kicked_late(), uint64_t{0});
+}
+
+// With a driver that sends an untimed frame at once (ice), a frame with no lead in force carries no launch time
+// and leaves the ordering alone: none can be stale when the lead returns. A frame late at its commit goes untimed
+// too, counted late by the order.
+TEST(aes67_xdp, with_untimed_asap_a_frame_without_a_lead_carries_no_launch_time)
+{
+    KickRecorder socket;
+    XdpTransport::LaunchClock launch;
+    launch.set_window({.untimed_asap = true});
+    EXPECT_TRUE(launch.commit(socket, 1, 60, TICK, TICK));  // no lead yet
+    launch.set_lead_ns(125'000);
+    EXPECT_TRUE(launch.commit(socket, 2, 60, TICK, TICK));
+    EXPECT_TRUE(launch.commit(socket, 3, 60, 0, TICK));  // no departure
+    launch.clear_lead();
+    EXPECT_TRUE(launch.commit(socket, 4, 60, TICK + 125'000, TICK + 125'000));
+    EXPECT_TRUE(launch.commit(socket, 5, 60, TICK + 250'000, 0));  // no PHC reading
+    launch.set_lead_ns(125'000);
+    EXPECT_TRUE(launch.commit(socket, 6, 60, TICK + 375'000, TICK + 600'000));  // 100 us late
+    EXPECT_TRUE(socket.times == (std::vector<int64_t>{0, TICK + 125'000, 0, 0, 0, 0}));
+    EXPECT_TRUE(socket.committed == (std::vector<uint64_t>{1, 2, 3, 4, 5, 6}));
+    EXPECT_EQ(launch.order().launched_late(), uint64_t{1});
+    EXPECT_EQ(launch.order().max_late_ns(), uint64_t{100'000});
+    EXPECT_EQ(launch.out_of_window(), uint64_t{0});
+}
+
+// After the PHC steps back by less than a second the ordering holds frames at a time beyond the driver's
+// horizon (the E830's Tx Time field spans 67 ms): such a frame goes untimed where the driver sends one at once,
+// else is dropped and its slot freed; counted either way, and it holds back no later frame.
+TEST(aes67_xdp, a_launch_time_past_the_horizon_goes_untimed_or_is_dropped)
+{
+    constexpr uint64_t HORIZON = 32'000'000;
+    for (bool const asap : {true, false}) {
+        KickRecorder socket;
+        XdpTransport::LaunchClock launch;
+        launch.set_window({.horizon_ns = HORIZON, .untimed_asap = asap});
+        launch.set_lead_ns(125'000);
+        EXPECT_TRUE(launch.commit(socket, 1, 60, TICK, TICK));
+        uint64_t const back = TICK - 500'000'000;  // the PHC steps back half a second
+        EXPECT_EQ(launch.commit(socket, 2, 60, back, back), asap);
+        EXPECT_EQ(launch.out_of_window(), uint64_t{1});
+        EXPECT_EQ(launch.refused(), uint64_t{asap ? 0U : 1U});
+        EXPECT_TRUE(socket.cancelled == (asap ? std::vector<uint64_t>{} : std::vector<uint64_t>{2}));
+        uint64_t const caught_up = TICK - HORIZON + 1'000'000;  // the floor back inside the horizon
+        EXPECT_TRUE(launch.commit(socket, 3, 60, caught_up, caught_up));
+        EXPECT_EQ(socket.times.back(), int64_t{TICK + 125'000});  // held at the floor, now inside the window
+        EXPECT_EQ(launch.out_of_window(), uint64_t{1});
+        EXPECT_EQ(socket.committed.size(), size_t{asap ? 3U : 2U});
+    }
+}
+
+// A frame inside the horizon keeps its time; without a horizon (igc) no time is refused, however far ahead.
+TEST(aes67_xdp, a_launch_time_inside_the_horizon_or_with_none_is_kept)
+{
+    KickRecorder socket;
+    XdpTransport::LaunchClock launch;
+    launch.set_window({.horizon_ns = 1'000'000, .untimed_asap = true});
+    launch.set_lead_ns(500'000);
+    EXPECT_TRUE(launch.commit(socket, 1, 60, TICK + 500'000, TICK));  // 1 ms ahead: on the horizon
+    launch.set_window({});
+    EXPECT_TRUE(launch.commit(socket, 2, 60, TICK + 900'000'000, TICK));
+    EXPECT_TRUE(socket.times == (std::vector<int64_t>{TICK + 1'000'000, TICK + 900'500'000}));
+    EXPECT_EQ(launch.out_of_window(), uint64_t{0});
+}
+
+// A kick refused with ENETDOWN (no carrier) puts the link down: every frame after it is dropped, its slot freed,
+// so no timed backlog waits for the carrier; the frames already committed are kicked again each flush, and the
+// first kick that goes through brings the link up. Another transient refusal (EAGAIN) holds nothing back.
+TEST(aes67_xdp, frames_are_withheld_while_kicks_are_refused_for_no_carrier)
+{
+    KickRecorder socket;
+    PhcReader phc{.now = TICK};
+    XdpTransport::LaunchClock launch;
+    launch.set_lead_ns(125'000);
+    EXPECT_TRUE(launch.commit(socket, 1, 60, TICK, TICK));
+    socket.next_flush = KickRecorder::Flush::transient;
+    EXPECT_TRUE(launch.flush(socket, phc.clock()).has_value());  // EAGAIN: momentary
+    EXPECT_FALSE(launch.link_down());
+    EXPECT_TRUE(launch.commit(socket, 2, 60, TICK + 125'000, TICK + 125'000));
+    socket.transient_errno = ENETDOWN;
+    socket.next_flush = KickRecorder::Flush::transient;
+    EXPECT_TRUE(launch.flush(socket, phc.clock()).has_value());
+    EXPECT_TRUE(launch.link_down());
+    EXPECT_FALSE(launch.commit(socket, 3, 60, TICK + 250'000, TICK + 250'000));
+    socket.next_flush = KickRecorder::Flush::transient;
+    EXPECT_TRUE(launch.flush(socket, phc.clock()).has_value());
+    EXPECT_FALSE(launch.commit(socket, 4, 60, TICK + 375'000, TICK + 375'000));
+    EXPECT_TRUE(launch.flush(socket, phc.clock()).has_value());  // the carrier is back: the kick goes through
+    EXPECT_FALSE(launch.link_down());
+    EXPECT_TRUE(launch.commit(socket, 5, 60, TICK + 500'000, TICK + 500'000));
+    EXPECT_TRUE(socket.committed == (std::vector<uint64_t>{1, 2, 5}));
+    EXPECT_TRUE(socket.cancelled == (std::vector<uint64_t>{3, 4}));
+    EXPECT_EQ(launch.withheld(), uint64_t{2});
+    EXPECT_EQ(socket.times.back(), int64_t{TICK + 625'000});  // the withheld frames left no time behind
 }
 
 // A socket without launch time commits untimed and reads no clock at its kick.

@@ -337,6 +337,7 @@ auto XdpTransport::open(std::string_view const interface, Options const& options
     }
     std::unique_ptr<XdpTransport> transport{new XdpTransport{std::move(*info)}};
     transport->queue_ = options.queue;
+    transport->launch_clock_.set_window(options.launch_window);
     if (auto opened = transport->open_steered(options); !opened) {
         return statusbar::forward_failure(opened);
     }

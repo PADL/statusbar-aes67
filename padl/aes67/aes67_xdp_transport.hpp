@@ -8,7 +8,8 @@
 /// group's tagged with one VID) and passes the rest to the kernel. Senders may tag (SendPort::set_vlan()).
 /// Multicast destinations only, at most MAX_GROUPS groups; ports and threads as aes67_transport.hpp.
 /// RTCP goes by kernel socket, except to a group whose frames the program redirects: begin_tick()
-/// copies those into the port's RtcpPipe. With launch time, every frame the socket sends is timed.
+/// copies those into the port's RtcpPipe. With launch time, every frame the socket sends is timed, but where the
+/// driver's LaunchWindow sends an untimed frame at once.
 /// A receive port's kernel socket only holds its group's membership: nothing reads it.
 
 #include "padl/aes67/aes67_socket.hpp"
@@ -27,6 +28,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -57,6 +59,20 @@ struct XdpQueueLayout
     auto operator==(XdpQueueLayout const&) const noexcept -> bool = default;
 };
 
+/// What a NIC's launch-time queue reads a launch time against, as the caller knows it for its driver (this package
+/// knows none). The defaults are no limit and no untimed frame on a timed socket (igc's FIFO needs every frame timed).
+struct LaunchWindow
+{
+    /// How far past the PHC's now a launch time may lie, ns; 0 for no limit. A frame timed further ahead is sent
+    /// untimed with untimed_asap, else dropped; counted either way (XdpTransport::LaunchClock::out_of_window()).
+    uint64_t horizon_ns{0};
+    /// The driver sends a frame without a launch time at once, behind the frames before it: frames with no lead in
+    /// force, or late at their commit, go untimed instead of at a time the tick's PHC reading may have left behind.
+    bool untimed_asap{false};
+
+    auto operator==(LaunchWindow const&) const noexcept -> bool = default;
+};
+
 /// What XdpTransport::open() accepts past the interface (outside the class so it
 /// can be a defaulted argument there).
 struct XdpTransportOptions
@@ -74,6 +90,8 @@ struct XdpTransportOptions
     /// The NIC queue the socket binds and RSS is steered to: XdpQueueLayout::queue, or an SR class's queue
     /// for streams its credit-based shaper paces (IEEE 802.1Q-2022 Clause 8.6.8.2).
     uint32_t queue{0};
+    /// The driver's launch-time window, with launch_time.
+    LaunchWindow launch_window{};
 };
 
 class XdpTransport final : public Transport
@@ -111,11 +129,17 @@ class XdpTransport final : public Transport
 
     /// The launch time each frame on a socket with launch time carries (internal; public for tests):
     /// the PHC's now until a lead is in force, then departure plus lead, in commit order
-    /// (net::LaunchOrder), with the frames kicked after their time counted (net::LaunchKickCheck).
-    /// next(), commit() and flush() on the real-time thread; set_lead_ns() and the accessors any thread.
+    /// (net::LaunchOrder), with the frames kicked after their time counted (net::LaunchKickCheck), kept
+    /// inside the driver's LaunchWindow. While kicks are refused with ENETDOWN (no carrier) commit() refuses
+    /// every frame, timed or not, until a kick goes through: no backlog builds up behind the link.
+    /// next(), commit() and flush() on the real-time thread; set_window() before it ticks; the rest any thread.
     class LaunchClock
     {
       public:
+        /// The driver's window from the next frame. Control thread, before the real-time thread ticks.
+        void set_window(LaunchWindow const& window) noexcept { window_ = window; }
+        /// The window in force.
+        [[nodiscard]] auto window() const noexcept -> LaunchWindow const& { return window_; }
         /// Launch times in force from the next frame: each at its departure plus @p ns.
         void set_lead_ns(uint64_t const ns) noexcept { lead_ns_.store(static_cast<int64_t>(ns), std::memory_order_relaxed); }
         /// No lead in force from the next frame: every frame at now again.
@@ -145,7 +169,8 @@ class XdpTransport final : public Transport
             kick_check_.withdraw();
         }
         /// Commit frame @p handle of @p length octets on @p context (net::XdpContext, or a test's stand-in),
-        /// timed by next() when the socket carries launch times and withdrawn if the ring refuses it.
+        /// timed by stamp() when the socket carries launch times and withdrawn if the ring refuses it. False,
+        /// the frame freed, while the link is down or when the window refuses its time.
         template <typename Context>
         [[nodiscard]] auto commit(
             Context& context,
@@ -154,12 +179,19 @@ class XdpTransport final : public Transport
             uint64_t const departure_ns,
             uint64_t const now_ns) noexcept -> bool
         {
+            if (link_down_.load(std::memory_order_relaxed)) {
+                return refuse(context, handle, withheld_);
+            }
             bool const timed = context.tx_launch_time();
+            Stamp const stamped = timed ? stamp(departure_ns, now_ns) : Stamp{};
+            if (stamped.refused) {
+                return refuse(context, handle, refused_);
+            }
             if (timed) {
-                (void)context.tx_set_launch_time(handle, static_cast<int64_t>(next(departure_ns, now_ns)));
+                (void)context.tx_set_launch_time(handle, static_cast<int64_t>(stamped.time_ns));  // 0: untimed
             }
             bool const committed = context.tx_commit(handle, length).has_value();  // a full ring frees the frame
-            if (!committed && timed) {
+            if (!committed && stamped.ordered) {
                 withdraw();
             }
             return committed;
@@ -167,14 +199,18 @@ class XdpTransport final : public Transport
         /// Kick @p context's committed frames to the NIC (tx_flush), then, when the kernel accepted the kick,
         /// count the frames whose time @p clock had passed (read once, and only with one held). A refused kick's
         /// frames wait for the next; a busy-polled zero-copy queue's are forgotten (the order's check at the
-        /// commit is all there is: its NAPI thread sends them, no kick). The kick's result.
+        /// commit is all there is: its NAPI thread sends them, no kick). A kick refused with ENETDOWN puts the
+        /// link down for commit(), one that goes through up again. The kick's result.
         template <typename Context, typename Clock>
         [[nodiscard]] auto flush(Context& context, Clock const& clock) -> statusbar::Status
         {
             uint64_t const kicks = context.stats().tx_kicks();
+            uint64_t const transient = context.stats().tx_flush_transient;
             auto flushed = context.tx_flush();
+            bool const kicked = context.stats().tx_kicks() != kicks;
+            follow_link(kicked, context.stats().tx_flush_transient != transient && context.stats().tx_flush_errno == ENETDOWN);
             if (context.tx_launch_time()) {
-                after_flush(context, context.stats().tx_kicks() != kicks, clock);
+                after_flush(context, kicked, clock);
             }
             return flushed;
         }
@@ -182,8 +218,65 @@ class XdpTransport final : public Transport
         [[nodiscard]] auto order() const noexcept -> statusbar::net::LaunchOrder const& { return order_; }
         /// Frames on time at their commit and late at the kick, the largest lateness, the overflow.
         [[nodiscard]] auto kick_check() const noexcept -> statusbar::net::LaunchKickCheck const& { return kick_check_; }
+        /// Frames whose time lay past the window's horizon: sent untimed (LaunchWindow::untimed_asap) or dropped.
+        [[nodiscard]] auto out_of_window() const noexcept -> uint64_t { return out_of_window_.load(std::memory_order_relaxed); }
+        /// Frames dropped as outside the window (out_of_window() without untimed_asap).
+        [[nodiscard]] auto refused() const noexcept -> uint64_t { return refused_.load(std::memory_order_relaxed); }
+        /// Frames dropped while the link was down.
+        [[nodiscard]] auto withheld() const noexcept -> uint64_t { return withheld_.load(std::memory_order_relaxed); }
+        /// Whether the last kick refused with ENETDOWN, and none has gone through since.
+        [[nodiscard]] auto link_down() const noexcept -> bool { return link_down_.load(std::memory_order_relaxed); }
 
       private:
+        /// What commit() puts on a frame: its time (0: untimed), whether the ordering holds it, or a refusal.
+        struct Stamp
+        {
+            uint64_t time_ns{0};
+            bool ordered{false};  ///< next() timed it: withdrawn if the ring refuses the frame
+            bool refused{false};  ///< outside the window, and no untimed frame on this socket
+        };
+
+        /// The stamp for a frame departing at @p departure_ns, the launch clock reading @p now_ns: untimed where the
+        /// driver sends it at once and there is no lead, departure or reading; else next()'s time, kept inside the window.
+        [[nodiscard]] auto stamp(uint64_t const departure_ns, uint64_t const now_ns) noexcept -> Stamp
+        {
+            bool const untimed = lead_ns_.load(std::memory_order_relaxed) < 0 || departure_ns == 0 || now_ns == 0;
+            if (window_.untimed_asap && untimed) {
+                return {};
+            }
+            uint64_t const given = next(departure_ns, now_ns);
+            if (now_ns == 0 || given == 0) {
+                return {.time_ns = given, .ordered = true};
+            }
+            return windowed(given, now_ns);
+        }
+        /// @p given against the window at @p now_ns: kept; untimed when late and the driver sends it at once; past the
+        /// horizon withdrawn and counted, untimed or refused.
+        [[nodiscard]] auto windowed(uint64_t const given, uint64_t const now_ns) noexcept -> Stamp
+        {
+            if (window_.horizon_ns != 0 && given > now_ns + window_.horizon_ns) {
+                withdraw();  // its time holds back no later frame
+                out_of_window_.fetch_add(1, std::memory_order_relaxed);
+                return {.refused = !window_.untimed_asap};
+            }
+            bool const late = given < now_ns && window_.untimed_asap;  // counted late by the order
+            return {.time_ns = late ? 0 : given, .ordered = true};
+        }
+        /// @p handle freed uncommitted, counted in @p count: false, as a full ring answers.
+        template <typename Context>
+        [[nodiscard]] static auto refuse(Context& context, uint64_t const handle, std::atomic<uint64_t>& count) noexcept -> bool
+        {
+            (void)context.tx_cancel(handle);
+            count.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+        /// A kick that went through brings the link up; one refused with ENETDOWN (@p no_carrier) puts it down.
+        void follow_link(bool const kicked, bool const no_carrier) noexcept
+        {
+            if (kicked || no_carrier) {
+                link_down_.store(!kicked, std::memory_order_relaxed);
+            }
+        }
         template <typename Context, typename Clock>
         void after_flush(Context const& context, bool const kicked, Clock const& clock) noexcept
         {
@@ -196,9 +289,14 @@ class XdpTransport final : public Transport
             }
         }
 
+        LaunchWindow window_{};
         std::atomic<int64_t> lead_ns_{-1};
         statusbar::net::LaunchOrder order_;
         statusbar::net::LaunchKickCheck kick_check_;
+        std::atomic<bool> link_down_{false};  ///< written by the real-time thread only
+        std::atomic<uint64_t> out_of_window_{0};
+        std::atomic<uint64_t> refused_{0};
+        std::atomic<uint64_t> withheld_{0};
     };
 
     /// A send port's frame addressing: fixed at open but for the 802.1Q tag, which set_vlan() replaces
