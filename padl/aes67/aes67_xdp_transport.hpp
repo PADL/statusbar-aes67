@@ -266,7 +266,7 @@ class XdpTransport final : public Transport
         template <typename Context>
         [[nodiscard]] static auto refuse(Context& context, uint64_t const handle, std::atomic<uint64_t>& count) noexcept -> bool
         {
-            (void)context.tx_cancel(handle);
+            (void)context.tx_cancel(handle);  // frees the frame: it cannot fail
             count.fetch_add(1, std::memory_order_relaxed);
             return false;
         }

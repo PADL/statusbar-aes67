@@ -200,7 +200,7 @@ XdpTransport::~XdpTransport()
     delete_port_states();
     collect_retired();
     while (auto slot = tx_pool_.claim()) {
-        (void)context_.tx_cancel(slot->handle);
+        (void)context_.tx_cancel(slot->handle);  // frees the frame: it cannot fail
     }
 }
 
@@ -608,7 +608,7 @@ auto XdpTransport::compile_rules(
 void XdpTransport::release_held() noexcept
 {
     for (size_t i = 0; i < held_count_; ++i) {
-        (void)context_.rx_release(held_[i]);
+        (void)context_.rx_release(held_[i]);  // frees the frame: it cannot fail
     }
     held_count_ = 0;
 }
@@ -674,9 +674,9 @@ void XdpTransport::start_cycle() noexcept
     // Reap TX completions, hold back the senders' frames, then offer the kernel the rest. The launch
     // clock is read once here for the tick's commits.
     tick_phc_ns_ = context_.tx_launch_time() ? statusbar::net::phc_now_ns(phc_clock_) : 0;
-    (void)context_.tx_complete();
+    (void)context_.tx_complete();  // refused only before the socket is open
     refill_tx_pool();
-    (void)context_.fill_replenish();
+    (void)context_.fill_replenish();  // it cannot fail
     context_.begin_cycle();
 }
 
@@ -694,7 +694,7 @@ void XdpTransport::receive_frames() noexcept
         if (dispatch_frame(rx.buffer, ports, pipes, refusals_)) {
             held_[held_count_++] = rx.handle;
         } else {
-            (void)context_.rx_release(rx.handle);
+            (void)context_.rx_release(rx.handle);  // frees the frame: it cannot fail
         }
     }
 }

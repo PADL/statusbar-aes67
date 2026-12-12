@@ -135,7 +135,7 @@ void SapAnnouncer::tick(int64_t const now_ns)
 {
     for (auto& entry : entries_) {
         if (entry.due || now_ns >= entry.next_ns) {
-            (void)send(false, entry);
+            (void)send(false, entry);  // a refused announcement goes again at the next interval
             entry.due = false;
             entry.next_ns = now_ns + INTERVAL_NS;
         }
