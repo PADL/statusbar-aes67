@@ -164,4 +164,4 @@ the module overview in [AES67_MODULE.md](AES67_MODULE.md).
   mode, layout)`, and the same queue as `XdpTransportOptions::queue` to `open()`. For a NIC that does
   not rank queue 0 highest (ice, whose queues weigh the same), the socket on the top queue, PTP below it
   and the rest below that (`net::tc::LaunchTimeQueue::rest_below`); a PTP queue that leaves no queue
-  beyond it is dropped (`ptp_queue_fits()`). `QUEUE` and `PTP_QUEUE` are the layout's defaults.
+  beyond it is dropped (`net::tc::fit_ptp_queue()`). `QUEUE` and `PTP_QUEUE` are the layout's defaults.
