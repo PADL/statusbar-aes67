@@ -147,7 +147,8 @@ the module overview in [AES67_MODULE.md](AES67_MODULE.md).
 - The NIC honours the time only with the socket's queue in launch-time mode:
   `XdpTransport::settle_launch_time(interface, mode)` installs core's mqprio root
   (`LAUNCH_TIME_QDISC_MAJOR`, every priority mapped away from `QUEUE`) with an offloaded etf on the
-  socket's queue (`net::tc::settle_launch_time_queue`). On igc the first etf and the removal of the
+  socket's queue (`net::tc::settle_launch_time_queue`, over a client of its own from
+  `net::tc::with_interface_tc`). On igc the first etf and the removal of the
   last each reset the adapter (its PHC time is kept across the reset, `igc_ptp_time_restore`), so a
   host settles it once, before anything streams, and pauses launch time by clearing the lead, not by
   removing the etf. Stock igc estimates its cycle from CLOCK_TAI, so on it that holds only while the

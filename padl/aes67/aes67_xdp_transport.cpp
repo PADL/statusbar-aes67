@@ -237,24 +237,6 @@ auto XdpTransport::config_for(std::string_view const interface, Options const& o
     };
 }
 
-#if defined(__linux__)
-namespace {
-
-/// `queue` of `ifindex` to `mode` over a TcClient of its own.
-auto settle_over_tc(
-    int const ifindex, statusbar::net::tc::LaunchTimeQueue const& queue, statusbar::net::tc::LaunchTimeMode const mode)
-    -> statusbar::StatusValue<statusbar::net::tc::LaunchTimeQueueAction>
-{
-    statusbar::net::tc::TcClient tc;
-    if (auto const opened = tc.open(); !opened) {
-        return statusbar::forward_failure(opened);
-    }
-    return statusbar::net::tc::settle_launch_time_queue(tc, ifindex, queue, mode);
-}
-
-}  // namespace
-#endif
-
 auto XdpTransport::settle_launch_time(
     std::string_view const interface, statusbar::net::tc::LaunchTimeMode const mode, XdpQueueLayout const& layout)
     -> statusbar::StatusValue<statusbar::net::tc::LaunchTimeQueueAction>
@@ -263,12 +245,10 @@ auto XdpTransport::settle_launch_time(
     if (mode == statusbar::net::tc::LaunchTimeMode::unsupported) {
         return statusbar::net::tc::LaunchTimeQueueAction::none;
     }
-    auto const ifindex = statusbar::net::interface_index(interface);
-    auto const queues = statusbar::net::tx_queue_count(interface);
-    if (!ifindex || !queues) {
-        return statusbar::failure(ifindex ? queues.error() : ifindex.error());
-    }
-    return settle_over_tc(*ifindex, launch_time_queue(*queues, layout), mode);
+    return statusbar::net::tc::with_interface_tc(
+        interface, [&](statusbar::net::tc::TcControl& tc, int const ifindex, uint16_t const tx_queues) {
+            return statusbar::net::tc::settle_launch_time_queue(tc, ifindex, launch_time_queue(tx_queues, layout), mode);
+        });
 #else
     (void)interface, (void)mode, (void)layout;
     return failure(std::errc::not_supported);
