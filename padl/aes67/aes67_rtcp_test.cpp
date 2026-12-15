@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <deque>
@@ -23,6 +24,7 @@
 #include <print>
 #include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -277,12 +279,12 @@ struct SenderRig
     Sender sender{STEREO_L24, {}, transport, "Out"};
     std::unique_ptr<RtcpSession> session;
 
-    SenderRig()
+    explicit SenderRig(RtcpSessionOptions opened = options("bridge@10.0.0.2"))
     {
         sender.set_send_offset(0);
         sender.set_grandmaster(GRANDMASTER);
         (void)sender.configure(Destination{.address = GROUP.address, .port = GROUP.port});
-        session = std::move(*RtcpSession::open_sender(sender, transport, options("bridge@10.0.0.2")));
+        session = std::move(*RtcpSession::open_sender(sender, transport, std::move(opened)));
     }
 
     /// Tick the sender for `ms` ms of packets and the session along, from `start`.
@@ -294,6 +296,36 @@ struct SenderRig
         }
     }
 };
+
+/// The events a session's handlers were told, in order.
+struct EventLog
+{
+    std::vector<std::string_view> events;
+
+    /// `opened` with handlers that log here; this must outlive the session.
+    auto handlers(RtcpSessionOptions opened) -> RtcpSessionOptions
+    {
+        opened.on_receiver_report = [this] { events.emplace_back("rr"); };
+        opened.on_bye = [this] { events.emplace_back("bye"); };
+        opened.on_cname_changed = [this] { events.emplace_back("cname"); };
+        return opened;
+    }
+};
+
+/// A compound RR from `reporter` with one block on `ssrc`, its SDES naming `cname`, and a BYE when `bye`.
+auto make_rr(uint32_t const reporter, uint32_t const ssrc, std::string_view const cname, bool const bye = false)
+    -> std::vector<uint8_t>
+{
+    padl::rtp::ReportBlock block{};
+    block.ssrc = ssrc;
+    std::array<uint8_t, 128> out{};
+    padl::rtp::RtcpWriter writer{out};
+    writer.receiver_report(reporter, std::span{&block, 1}).sdes(reporter, cname);
+    if (bye) {
+        writer.bye(reporter);
+    }
+    return {writer.bytes().begin(), writer.bytes().end()};
+}
 
 }  // namespace
 
@@ -774,6 +806,37 @@ TEST(aes67_rtcp, a_sender_measures_the_round_trip_from_a_report_block)
     EXPECT_TRUE(*stats.rtt_ns < 500'000 + 15'259);  // DLSR's resolution
 }
 
+// RFC 3550 Sections 6.4 to 6.6: each report on its stream is told, its reporter's CNAME only when it changes, and a BYE
+TEST(aes67_rtcp, a_sender_tells_each_report_a_new_cname_and_a_bye)
+{
+    EventLog log;
+    SenderRig rig{log.handlers(options("bridge@10.0.0.2"))};
+    rig.run(T0, 0);
+    for (auto const& [cname, bye] : std::array<std::pair<std::string_view, bool>, 4>{
+             {{"listener@10.0.0.9", false},
+              {"listener@10.0.0.9", false},
+              {"listener@10.0.0.8", false},
+              {"listener@10.0.0.8", true}}}) {
+        rig.transport.rtcp_in.push_back(make_rr(0xACE, rig.sender.ssrc(), cname, bye));
+    }
+    rig.session->tick(T0 + MS);
+    EXPECT_TRUE(log.events == (std::vector<std::string_view>{"cname", "rr", "rr", "cname", "rr", "bye", "rr"}));
+    EXPECT_EQ(rig.session->stats().bye_received, uint64_t{1});
+    EXPECT_EQ(rig.session->stats().remote_cname, std::string{"listener@10.0.0.8"});
+}
+
+// A report on another stream is no report on this one; the RR is told all the same (RFC 3550 Section 6.4.2)
+TEST(aes67_rtcp, a_senders_rr_on_another_stream_is_told_as_an_rr)
+{
+    EventLog log;
+    SenderRig rig{log.handlers(options("bridge@10.0.0.2"))};
+    rig.run(T0, 0);
+    rig.transport.rtcp_in.push_back(make_rr(0xACE, rig.sender.ssrc() + 1, "listener@10.0.0.9"));
+    rig.session->tick(T0 + MS);
+    EXPECT_TRUE(log.events == (std::vector<std::string_view>{"rr"}));
+    EXPECT_EQ(rig.session->stats().remote_ssrc, uint32_t{0});
+}
+
 TEST(aes67_rtcp, a_session_skips_its_own_reports_looped_back)
 {
     SenderRig rig;
@@ -854,6 +917,32 @@ TEST(aes67_rtcp, a_receiver_reports_loss_jitter_and_the_last_sr)
     EXPECT_TRUE(session->stats().sr_received == 0 && session->stats().rr_sent == 0 && session->stats().bye_received == 0);
     EXPECT_EQ(session->stats().remote_cname, std::string{"talker@10.0.0.1"});
     EXPECT_TRUE(session->stats().remote_bye && session->stats().remote_ssrc == 0x5EED);
+}
+
+// A receiver tells its RRs as they go, its sender's CNAME once, and its BYE
+TEST(aes67_rtcp, a_receiver_tells_its_rrs_its_senders_cname_once_and_its_bye)
+{
+    FakeTransport transport;
+    Receiver receiver{STEREO_L24, {}, transport};
+    EXPECT_TRUE(receiver.configure(stream_session(GROUP)).has_value());
+    EventLog log;
+    auto session = std::move(*RtcpSession::open_receiver(receiver, transport, log.handlers(options("bridge@10.0.0.2", 5 * MS))));
+    uint64_t const base = index_at(T0);
+    for (uint16_t seq = 0; seq < 10; ++seq) {
+        transport.rtp_in.push_back(rtp_packet(seq, base + (uint64_t{seq} * 48)));
+        receiver.drain(base + (uint64_t{seq} * 48) + 48);
+    }
+    session->tick(T0);  // armed
+    transport.rtcp_in.push_back(make_sr(0x5EED, T0 + MS));
+    transport.rtcp_in.push_back(make_sr(0x5EED, T0 + (2 * MS)));
+    session->tick(T0 + (3 * MS));
+    session->tick(T0 + (5 * MS));  // due
+    std::array<uint8_t, 64> out{};
+    padl::rtp::RtcpWriter writer{out};
+    writer.receiver_report(0x5EED).bye(0x5EED);
+    transport.rtcp_in.emplace_back(writer.bytes().begin(), writer.bytes().end());
+    session->tick(T0 + (6 * MS));
+    EXPECT_TRUE(log.events == (std::vector<std::string_view>{"cname", "rr", "rr", "bye"}));
 }
 
 TEST(aes67_rtcp, a_receiver_reads_rtcp_from_its_streams_source_alone)

@@ -20,6 +20,14 @@ namespace {
 
 constexpr uint64_t NS_PER_MS = 1'000'000;
 
+/// `handler`, when one is set.
+void notify(RtcpEventHandler const& handler)
+{
+    if (handler) {
+        handler();
+    }
+}
+
 /// RFC 3550 Section 6.2: RTCP uses 5 % of the session bandwidth, here the stream's on the wire.
 auto rtcp_bandwidth(StreamFormat const& format) noexcept -> double
 {
@@ -288,6 +296,7 @@ void RtcpSession::send_receiver_report(uint64_t const now_ns) noexcept
         return;
     }
     ++stats_.rr_sent;
+    notify(options_.on_receiver_report);
 }
 
 void RtcpSession::send_due_report(uint64_t const now_ns) noexcept
@@ -529,12 +538,28 @@ void RtcpSession::handle(std::span<uint8_t const> const datagram, uint64_t const
 
 void RtcpSession::handle_as_sender(rtp::RtcpCompound const& compound, uint32_t const reporter, uint64_t const now_ns) noexcept
 {
+    bool const reported = notify_reports(compound, reporter, now_ns);
+    if (compound.sdes && compound.sdes->ssrc == stats_.remote_ssrc && reporter == stats_.remote_ssrc) {
+        notify_cname(compound.sdes->cname);
+    }
+    if (compound.bye && stats_.remote_ssrc != 0 && compound.bye->contains(stats_.remote_ssrc)) {
+        notify_bye();
+    }
+    if (reported) {
+        notify(options_.on_receiver_report);
+    }
+}
+
+auto RtcpSession::notify_reports(rtp::RtcpCompound const& compound, uint32_t const reporter, uint64_t const now_ns) noexcept -> bool
+{
     uint32_t const own = ssrc();
+    bool reported = compound.rr.has_value();
     if (compound.sr) {
         ++stats_.sr_received;
         if (auto const block = compound.sr->blocks.find(own)) {
             notify_report_block(*block, now_ns);
             stats_.remote_ssrc = reporter;
+            reported = true;
         }
     }
     if (compound.rr) {
@@ -544,13 +569,7 @@ void RtcpSession::handle_as_sender(rtp::RtcpCompound const& compound, uint32_t c
             stats_.remote_ssrc = reporter;
         }
     }
-    if (compound.sdes && compound.sdes->ssrc == stats_.remote_ssrc && reporter == stats_.remote_ssrc) {
-        stats_.remote_cname.assign(compound.sdes->cname);
-    }
-    if (compound.bye && stats_.remote_ssrc != 0 && compound.bye->contains(stats_.remote_ssrc)) {
-        ++stats_.bye_received;
-        stats_.remote_bye = true;
-    }
+    return reported;
 }
 
 void RtcpSession::notify_report_block(rtp::ReportBlock const& block, uint64_t const now_ns) noexcept
@@ -588,6 +607,7 @@ void RtcpSession::handle_as_receiver(rtp::RtcpCompound const& compound, uint64_t
     }
     if (compound.rr) {
         ++stats_.rr_received;
+        notify(options_.on_receiver_report);
     }
     uint32_t const remote = state.valid ? state.ssrc : stats_.remote_ssrc;
     if (remote != 0) {
@@ -608,12 +628,27 @@ void RtcpSession::notify_stream_sr(rtp::RtcpSenderReport const& sr, uint64_t con
 void RtcpSession::notify_remote(rtp::RtcpCompound const& compound, uint32_t const remote)
 {
     if (compound.sdes && compound.sdes->ssrc == remote) {
-        stats_.remote_cname.assign(compound.sdes->cname);
+        notify_cname(compound.sdes->cname);
     }
     if (compound.bye && compound.bye->contains(remote)) {
-        ++stats_.bye_received;
-        stats_.remote_bye = true;
+        notify_bye();
     }
+}
+
+void RtcpSession::notify_cname(std::string_view const cname)
+{
+    if (cname == stats_.remote_cname) {
+        return;
+    }
+    stats_.remote_cname.assign(cname);
+    notify(options_.on_cname_changed);
+}
+
+void RtcpSession::notify_bye() noexcept
+{
+    ++stats_.bye_received;
+    stats_.remote_bye = true;
+    notify(options_.on_bye);
 }
 
 void RtcpSession::notify_sender_report(rtp::RtcpSenderReport const& sr, uint64_t const now_ns) noexcept
