@@ -330,11 +330,11 @@ TEST(aes67_xdp, a_busy_polled_queue_s_frames_are_checked_at_the_commit_only)
 // With a driver that sends an untimed frame at once (ice), a frame with no lead in force carries no launch time
 // and leaves the ordering alone: none can be stale when the lead returns. A frame late at its commit goes untimed
 // too, counted late by the order.
-TEST(aes67_xdp, with_untimed_asap_a_frame_without_a_lead_carries_no_launch_time)
+TEST(aes67_xdp, with_send_untimed_a_frame_without_a_lead_carries_no_launch_time)
 {
     KickRecorder socket;
     XdpTransport::LaunchClock launch;
-    launch.set_window({.untimed_asap = true});
+    launch.set_window({.send_untimed = true});
     EXPECT_TRUE(launch.commit(socket, 1, 60, TICK, TICK));  // no lead yet
     launch.set_lead_ns(125'000);
     EXPECT_TRUE(launch.commit(socket, 2, 60, TICK, TICK));
@@ -357,22 +357,22 @@ TEST(aes67_xdp, with_untimed_asap_a_frame_without_a_lead_carries_no_launch_time)
 TEST(aes67_xdp, a_launch_time_past_the_horizon_goes_untimed_or_is_dropped)
 {
     constexpr uint64_t HORIZON = 32'000'000;
-    for (bool const asap : {true, false}) {
+    for (bool const send_untimed : {true, false}) {
         KickRecorder socket;
         XdpTransport::LaunchClock launch;
-        launch.set_window({.horizon_ns = HORIZON, .untimed_asap = asap});
+        launch.set_window({.horizon_ns = HORIZON, .send_untimed = send_untimed});
         launch.set_lead_ns(125'000);
         EXPECT_TRUE(launch.commit(socket, 1, 60, TICK, TICK));
         uint64_t const back = TICK - 500'000'000;  // the PHC steps back half a second
-        EXPECT_EQ(launch.commit(socket, 2, 60, back, back), asap);
+        EXPECT_EQ(launch.commit(socket, 2, 60, back, back), send_untimed);
         EXPECT_EQ(launch.out_of_window(), uint64_t{1});
-        EXPECT_EQ(launch.refused(), uint64_t{asap ? 0U : 1U});
-        EXPECT_TRUE(socket.cancelled == (asap ? std::vector<uint64_t>{} : std::vector<uint64_t>{2}));
+        EXPECT_EQ(launch.refused(), uint64_t{send_untimed ? 0U : 1U});
+        EXPECT_TRUE(socket.cancelled == (send_untimed ? std::vector<uint64_t>{} : std::vector<uint64_t>{2}));
         uint64_t const caught_up = TICK - HORIZON + 1'000'000;  // the floor back inside the horizon
         EXPECT_TRUE(launch.commit(socket, 3, 60, caught_up, caught_up));
         EXPECT_EQ(socket.times.back(), int64_t{TICK + 125'000});  // held at the floor, now inside the window
         EXPECT_EQ(launch.out_of_window(), uint64_t{1});
-        EXPECT_EQ(socket.committed.size(), size_t{asap ? 3U : 2U});
+        EXPECT_EQ(socket.committed.size(), size_t{send_untimed ? 3U : 2U});
     }
 }
 
@@ -381,7 +381,7 @@ TEST(aes67_xdp, a_launch_time_inside_the_horizon_or_with_none_is_kept)
 {
     KickRecorder socket;
     XdpTransport::LaunchClock launch;
-    launch.set_window({.horizon_ns = 1'000'000, .untimed_asap = true});
+    launch.set_window({.horizon_ns = 1'000'000, .send_untimed = true});
     launch.set_lead_ns(500'000);
     EXPECT_TRUE(launch.commit(socket, 1, 60, TICK + 500'000, TICK));  // 1 ms ahead: on the horizon
     launch.set_window({});

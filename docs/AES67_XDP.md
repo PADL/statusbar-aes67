@@ -126,10 +126,11 @@ the module overview in [AES67_MODULE.md](AES67_MODULE.md).
   zero-copy queue is not kicked (its NAPI thread sends), so there the check at the commit is all.
   An untimed send (a tick without a time) goes at now. RTCP and SAP go by kernel sockets,
   never through the socket.
-- `XdpTransportOptions::launch_window` (`LaunchWindow`) is what the caller knows of its driver's queue.
+- `XdpTransportOptions::launch_window` (core's `net::LaunchWindow`, as `net::LaunchStamper` applies it)
+  is what the caller knows of its driver's queue.
   `horizon_ns` bounds how far past the tick's PHC reading a time may lie: a frame the ordering holds
   further ahead (the PHC stepped back by less than `LaunchOrder::STEP_NS`) is withdrawn and counted in
-  `launch_clock().out_of_window()`. With `untimed_asap` (a driver that sends a frame without a launch
+  `launch_clock().out_of_window()`. With `send_untimed` (a driver that sends a frame without a launch
   time at once, behind the frames before it) that frame goes untimed, as do frames with no lead in
   force, no departure or no reading, and frames late at their commit; without it the frame is dropped
   (`refused()`). The default, no horizon and every frame timed, is igc's FIFO.
