@@ -48,6 +48,11 @@ schedules, the IPMX sender report, intervals, jitter and the CNAME; the module o
   without it gives no pair (its field may be RFC 3550's wall clock). Whether the pair's time is the receiver's
   PTP is the sender's `ts-refclk`'s to say, which the handler checks: the SDP's, and the Info Block's own, set
   beside the pair as `RtcpStats::remote_reference` (`sdp::ts_refclk_reference()`; nullopt when the block gives none).
+- Events (`RtcpSessionOptions`, each optional, called inside `on_ready()` or `tick()` after `RtcpStats` is updated):
+  `on_receiver_report` for each RR sent or received and each report block on a sender's stream in another's SR
+  (RFC 3550 Section 6.4), `on_bye` for each BYE naming the remote (Section 6.6), and `on_cname_changed` when the
+  remote's CNAME differs from the last (Section 6.5.1). A consumer follows the remote with these, not by
+  comparing `stats()` from one tick to the next.
 - The Info Block's strings are the SDP's (the first of `Sender::references()`, `ptp=` or `localmac=`;
   `media_clock_value()` of `Sender::media_clock()`); `measuredsamplerate` is the
   nominal rate in PTP time, `round(fs * (1 + r))` in a domain of rate offset r, kept

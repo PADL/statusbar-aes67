@@ -73,6 +73,9 @@ struct SenderReportTime
 /// Called on the reactor with each of the stream's sender reports that carries the pair, from inside
 /// RtcpSession::on_ready(); it must not close or destroy its session.
 using SenderReportHandler = statusbar::sg14::inplace_function<void(SenderReportTime const&), 32>;
+/// Called on the reactor with one event of a session (its RtcpStats already updated), from inside
+/// RtcpSession::on_ready() or tick(); it must not close or destroy its session.
+using RtcpEventHandler = statusbar::sg14::inplace_function<void(), 32>;
 
 /// The RTP offset of a sender-clocked stream (RFC 7273 Section 5) from one of its reports: the RTP
 /// timestamp less the index at the PTP time named, mapped through `timebase` and rounded to the
@@ -123,6 +126,11 @@ struct RtcpSessionOptions
     SenderReports reports{SenderReports::rfc3550};  ///< a sender's schedule
     std::unique_ptr<RtcpCadence> cadence;           ///< rfc3550's and a receiver's; null: Rfc3550Interval
     SenderReportHandler on_sender_report;           ///< receiver: each new RtcpStats::remote_sr; may be empty
+    /// Each RR sent or received, and each report block on a sender's stream in another's SR (RFC 3550 Section 6.4);
+    /// may be empty.
+    RtcpEventHandler on_receiver_report;
+    RtcpEventHandler on_bye;            ///< each BYE naming the remote (RFC 3550 Section 6.6); may be empty
+    RtcpEventHandler on_cname_changed;  ///< RtcpStats::remote_cname changed (RFC 3550 Section 6.5.1); may be empty
 };
 
 class RtcpSession
@@ -252,8 +260,12 @@ class RtcpSession
     [[nodiscard]] auto round_trip_ns(rtp::ReportBlock const& block, uint64_t now_ns) const noexcept -> std::optional<uint64_t>;
     /// The stream's SR: remembered for the next report block, and its time pair recorded.
     void notify_stream_sr(rtp::RtcpSenderReport const& sr, uint64_t now_ns) noexcept;
-    /// The remote's CNAME and BYE.
+    /// The remote's CNAME and BYE: `compound`'s SDES when it is `remote`'s, its BYE when it names `remote`.
     void notify_remote(rtp::RtcpCompound const& compound, uint32_t remote);
+    /// The remote's CNAME `cname`: kept, and on_cname_changed told, when it differs from the last.
+    void notify_cname(std::string_view cname);
+    /// A BYE from the remote: counted, and on_bye told.
+    void notify_bye() noexcept;
     /// Whether a datagram from `source` is the session's to read: a sender's from anyone, a receiver's only from its
     /// stream's source (ReceiveState::source), since its SRs drive the stream's clock.
     [[nodiscard]] auto from_peer(statusbar::ip::IPv4Address const& source) const noexcept -> bool;
@@ -261,6 +273,9 @@ class RtcpSession
     /// The Info Block for the sender's current inputs (rebuilt when its version or the rate changes).
     void refresh_info_block(uint32_t measured_sample_rate);
     void handle_as_sender(rtp::RtcpCompound const& compound, uint32_t reporter, uint64_t now_ns) noexcept;
+    /// A sender's view of `compound`'s SR and RR from `reporter`: counted, their block on its stream applied. Whether
+    /// either was an RR or carried that block (on_receiver_report).
+    [[nodiscard]] auto notify_reports(rtp::RtcpCompound const& compound, uint32_t reporter, uint64_t now_ns) noexcept -> bool;
     void handle_as_receiver(rtp::RtcpCompound const& compound, uint64_t now_ns) noexcept;
     /// The pair from the stream's SR, when it is in the IPMX form.
     void notify_sender_report(rtp::RtcpSenderReport const& sr, uint64_t now_ns) noexcept;
