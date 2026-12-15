@@ -825,6 +825,19 @@ TEST(aes67_rtcp, a_sender_tells_each_report_a_new_cname_and_a_bye)
     EXPECT_EQ(rig.session->stats().remote_cname, std::string{"listener@10.0.0.8"});
 }
 
+// An empty CNAME, as an SDES without a CNAME item parses, is no new CNAME (RFC 3550 Section 6.5.1)
+TEST(aes67_rtcp, an_sdes_without_a_cname_changes_no_cname)
+{
+    EventLog log;
+    SenderRig rig{log.handlers(options("bridge@10.0.0.2"))};
+    rig.run(T0, 0);
+    rig.transport.rtcp_in.push_back(make_rr(0xACE, rig.sender.ssrc(), "listener@10.0.0.9"));
+    rig.transport.rtcp_in.push_back(make_rr(0xACE, rig.sender.ssrc(), ""));
+    rig.session->tick(T0 + MS);
+    EXPECT_TRUE(log.events == (std::vector<std::string_view>{"cname", "rr", "rr"}));
+    EXPECT_EQ(rig.session->stats().remote_cname, std::string{"listener@10.0.0.9"});
+}
+
 // A report on another stream is no report on this one; the RR is told all the same (RFC 3550 Section 6.4.2)
 TEST(aes67_rtcp, a_senders_rr_on_another_stream_is_told_as_an_rr)
 {

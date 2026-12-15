@@ -262,7 +262,7 @@ class RtcpSession
     void notify_stream_sr(rtp::RtcpSenderReport const& sr, uint64_t now_ns) noexcept;
     /// The remote's CNAME and BYE: `compound`'s SDES when it is `remote`'s, its BYE when it names `remote`.
     void notify_remote(rtp::RtcpCompound const& compound, uint32_t remote);
-    /// The remote's CNAME `cname`: kept, and on_cname_changed told, when it differs from the last.
+    /// The remote's CNAME `cname`: kept, and on_cname_changed told, when it is not empty and differs from the last.
     void notify_cname(std::string_view cname);
     /// A BYE from the remote: counted, and on_bye told.
     void notify_bye() noexcept;
@@ -275,7 +275,7 @@ class RtcpSession
     void handle_as_sender(rtp::RtcpCompound const& compound, uint32_t reporter, uint64_t now_ns) noexcept;
     /// A sender's view of `compound`'s SR and RR from `reporter`: counted, their block on its stream applied. Whether
     /// either was an RR or carried that block (on_receiver_report).
-    [[nodiscard]] auto notify_reports(rtp::RtcpCompound const& compound, uint32_t reporter, uint64_t now_ns) noexcept -> bool;
+    [[nodiscard]] auto apply_reports(rtp::RtcpCompound const& compound, uint32_t reporter, uint64_t now_ns) noexcept -> bool;
     void handle_as_receiver(rtp::RtcpCompound const& compound, uint64_t now_ns) noexcept;
     /// The pair from the stream's SR, when it is in the IPMX form.
     void notify_sender_report(rtp::RtcpSenderReport const& sr, uint64_t now_ns) noexcept;

@@ -538,7 +538,7 @@ void RtcpSession::handle(std::span<uint8_t const> const datagram, uint64_t const
 
 void RtcpSession::handle_as_sender(rtp::RtcpCompound const& compound, uint32_t const reporter, uint64_t const now_ns) noexcept
 {
-    bool const reported = notify_reports(compound, reporter, now_ns);
+    bool const reported = apply_reports(compound, reporter, now_ns);
     if (compound.sdes && compound.sdes->ssrc == stats_.remote_ssrc && reporter == stats_.remote_ssrc) {
         notify_cname(compound.sdes->cname);
     }
@@ -550,7 +550,7 @@ void RtcpSession::handle_as_sender(rtp::RtcpCompound const& compound, uint32_t c
     }
 }
 
-auto RtcpSession::notify_reports(rtp::RtcpCompound const& compound, uint32_t const reporter, uint64_t const now_ns) noexcept -> bool
+auto RtcpSession::apply_reports(rtp::RtcpCompound const& compound, uint32_t const reporter, uint64_t const now_ns) noexcept -> bool
 {
     uint32_t const own = ssrc();
     bool reported = compound.rr.has_value();
@@ -637,8 +637,8 @@ void RtcpSession::notify_remote(rtp::RtcpCompound const& compound, uint32_t cons
 
 void RtcpSession::notify_cname(std::string_view const cname)
 {
-    if (cname == stats_.remote_cname) {
-        return;
+    if (cname.empty() || cname == stats_.remote_cname) {
+        return;  // an SDES without a CNAME item says nothing of it
     }
     stats_.remote_cname.assign(cname);
     notify(options_.on_cname_changed);
