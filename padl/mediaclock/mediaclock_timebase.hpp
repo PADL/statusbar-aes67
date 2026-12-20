@@ -229,6 +229,10 @@ class TimebaseEstimator
     /// what it was and the source's pairs after it fit on as before. A pair already stamped on the stepped timescale stays,
     /// however late at_ns is told. Nothing for an absolute fit (its source's own time).
     void shift_reference(int64_t step_ns, int64_t at_ns) noexcept;
+    /// Whether `sample`, not yet fed, is stamped on the reference timescale stepped by `step_ns` at `at_ns`, so a caller
+    /// feeds it after shift_reference() and an earlier one before: placed against the fit as shift_reference() places its
+    /// own pairs. One of a new source epoch or rate, which restarts the window, is after; a hold is placed by its time.
+    [[nodiscard]] auto stamped_after_step(ClockSample const& sample, int64_t step_ns, int64_t at_ns) const noexcept -> bool;
 
     /// Lock state, rate offset, residual and step counts as of the last feed() and update().
     [[nodiscard]] auto status() const noexcept -> TimebaseEstimatorStatus;

@@ -1221,6 +1221,30 @@ TEST(mediaclock_timebase, pairs_fed_before_a_reference_step_is_told_are_no_step)
     }
 }
 
+// A pair not yet fed is placed against the fit, as shift_reference() places its own, however late at_ns is told: one on
+// the old timescale is before the step though stamped past at_ns (a presentation offset ahead of its receipt), one on
+// the stepped timescale after it though stamped before at_ns; a restarted count is after, a hold placed by its time.
+TEST(mediaclock_timebase, a_pair_not_yet_fed_is_placed_against_the_fit_around_a_reference_step)
+{
+    for (int64_t const step : {int64_t{-500'000'000}, int64_t{300'017}}) {
+        TimebaseEstimator fit{TimebaseEstimatorParams::crf_follower()};
+        Source source{48000, 96, 12e-6, 0};
+        int64_t now = NOW_NS;
+        run_for(fit, source, now, 3'000 * MS);
+        EXPECT_TRUE(fit.status().locked);
+        constexpr uint64_t EVENT = 96 * 1'510;  // a few events past the last fed
+        int64_t const step_at_old = source.ptp_of_frame(EVENT) - (2 * MS);
+        int64_t const at = step_at_old + step + (60 * MS);  // told a vclock sample late
+        ClockSample const before{static_cast<uint64_t>(source.ptp_of_frame(EVENT)), EVENT, 48000, 0};
+        ClockSample const after{static_cast<uint64_t>(source.ptp_of_frame(EVENT + 96) + step), EVENT + 96, 48000, 0};
+        EXPECT_FALSE(fit.stamped_after_step(before, step, at));
+        EXPECT_TRUE(fit.stamped_after_step(after, step, at));
+        EXPECT_TRUE(fit.stamped_after_step(ClockSample{after.reference_ns, 0, 48000, 1}, step, at));  // a new epoch
+        EXPECT_FALSE(fit.stamped_after_step(ClockSample::hold(static_cast<uint64_t>(std::min(at, at - step) - MS)), step, at));
+        EXPECT_TRUE(fit.stamped_after_step(ClockSample::hold(static_cast<uint64_t>(std::max(at, at - step))), step, at));
+    }
+}
+
 // An IPMX source's own step, held over far more reports than MAX_STEP_PAIRS when its reference steps by 1 ms: the held
 // reports and the first of them move with the reference, so the step confirmed is the source's own 50 us
 TEST(mediaclock_timebase, a_reference_step_while_a_step_is_held_keeps_its_size)

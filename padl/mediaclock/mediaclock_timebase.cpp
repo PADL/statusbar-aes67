@@ -517,6 +517,20 @@ void TimebaseEstimator::shift_reference(int64_t const step_ns, int64_t const at_
     publish_pending_ = true;
 }
 
+auto TimebaseEstimator::stamped_after_step(ClockSample const& sample, int64_t const step_ns, int64_t const at_ns) const noexcept
+    -> bool
+{
+    auto const reference_ns = static_cast<int64_t>(sample.reference_ns);
+    if (sample.rate_hz == 0) {
+        return reference_ns >= std::max(at_ns, at_ns - step_ns);  // a hold: no count to place against the fit
+    }
+    if (have_source_ && (sample.epoch != source_epoch_ || sample.rate_hz != source_rate_hz_)) {
+        return true;  // a restarted count holds nothing from before the step, wherever it is fed
+    }
+    Pair const p{.reference_ns = reference_ns, .source_ns = source_ns_for(sample.count, sample.rate_hz)};
+    return shifted_reference(p, step_ns, at_ns) == reference_ns;
+}
+
 auto TimebaseEstimator::shifted_reference(Pair const& p, int64_t const step_ns, int64_t const at_ns) const noexcept -> int64_t
 {
     // The fit places a pair from before the step on its line and one stamped after it a step off, wherever at_ns is
