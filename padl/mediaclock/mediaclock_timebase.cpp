@@ -172,7 +172,8 @@ auto TimebaseEstimator::accept_reference(int64_t const reference_ns) noexcept ->
 
 void TimebaseEstimator::hold(Pair const& p) noexcept
 {
-    held_first_ns_ = held_count_ == 0 ? p.reference_ns : held_first_ns_;
+    held_first_ = held_count_ == 0 ? p : held_first_;
+    held_first_ns_ = held_first_.reference_ns;
     if (held_count_ < MAX_STEP_PAIRS) {
         held_[held_count_] = p;
     } else {
@@ -185,8 +186,17 @@ void TimebaseEstimator::hold(Pair const& p) noexcept
     }
 }
 
+void TimebaseEstimator::count_discontinuity() noexcept
+{
+    // Held pairs are screened against a valid fit: the first's residual is the move, however many were held.
+    ++discontinuities_;
+    last_discontinuity_source_ns_ = held_first_.source_ns;
+    last_discontinuity_step_ns_ = std::llround(residual(held_first_));
+}
+
 void TimebaseEstimator::confirm_step() noexcept
 {
+    count_discontinuity();
     bool const stepped = fit_pairs_ >= params_.lock_pairs;  // a shorter fit is restarted, not stepped
     if (stepped) {
         ++steps_;
@@ -505,6 +515,9 @@ auto TimebaseEstimator::status() const noexcept -> TimebaseEstimatorStatus
         .outliers = outliers_,
         .pairs = static_cast<uint32_t>(size_),
         .step_suspected = held_count_ != 0,
+        .discontinuities = discontinuities_,
+        .last_discontinuity_source_ns = last_discontinuity_source_ns_,
+        .last_discontinuity_step_ns = last_discontinuity_step_ns_,
     };
 }
 

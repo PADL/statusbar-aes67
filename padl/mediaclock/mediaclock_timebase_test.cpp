@@ -88,6 +88,14 @@ class Source
         base_ptp_ -= delta_ns;
     }
 
+    /// The count moves by `delta` at the next pair, its reference time running on: a step of a 1 GHz source's own time.
+    void step_count(int64_t const delta) noexcept
+    {
+        rebase();
+        base_count_ = static_cast<uint64_t>(static_cast<int64_t>(base_count_) + delta);
+        next_ = base_count_;
+    }
+
     /// The count restarts from zero in a new epoch, at a new rate and rate offset.
     void restart(uint32_t rate_hz, uint64_t frames_per_pair, double r) noexcept
     {
@@ -1077,6 +1085,53 @@ TEST(mediaclock_timebase, the_timebase_says_whether_the_fit_is_locked)
     EXPECT_TRUE(fit.timebase().locked);
     silent_for(fit, source, now, 1'500 * MS);
     EXPECT_TRUE(fit.timebase().running && !fit.timebase().locked && fit.status().holdover);
+}
+
+// Every move of the source is counted with its instant on the source's timescale and its size: a step of a locked
+// absolute fit that keeps its lock, and a second step within the lock window after it, which only restarts the fit
+// (not counted in `steps`); a rate change after a long holdover is none
+TEST(mediaclock_timebase, every_confirmed_step_is_counted_with_its_instant_and_size)
+{
+    auto params = TimebaseEstimatorParams::phc_pairs();
+    params.keep_lock_on_step = true;
+    TimebaseEstimator fit{params};
+    Source source{1'000'000'000, 62'500'000, 10e-6, 100};
+    source.start_at(static_cast<uint64_t>(NOW_NS - 5'000'000'000LL));
+    int64_t now = NOW_NS;
+    run_for(fit, source, now, 10'000 * MS);
+    EXPECT_TRUE(fit.status().locked);
+    silent_for(fit, source, now, 3'000 * MS);
+    source.set_rate_offset(-30e-6);  // a new rate once back: no move of the source
+    run_for(fit, source, now, 10'000 * MS);
+    EXPECT_EQ(fit.status().discontinuities, uint32_t{0});
+    for (int64_t const step : {int64_t{400'000'000}, int64_t{-400'000'000}}) {
+        int64_t const expected_source = source.absolute_ns_at(now + 62'500'000) + step;  // about the next pair's
+        source.step_count(step);
+        uint32_t const counted = fit.status().discontinuities;
+        run_for(fit, source, now, 320 * MS);
+        auto const status = fit.status();
+        EXPECT_EQ(status.discontinuities, counted + 1);
+        EXPECT_TRUE(std::abs(status.last_discontinuity_step_ns - step) < 1'000);
+        EXPECT_TRUE(std::abs(status.last_discontinuity_source_ns - expected_source) <= 62'500'000);  // a pair interval
+    }
+    EXPECT_EQ(fit.status().steps, uint32_t{1});  // the second, 5 pairs on, only restarted the fit
+}
+
+// At IPMX's cadence a step is confirmed once its held reports span 2 s, far more than MAX_STEP_PAIRS of them: the step
+// counted is the first held report's, its source time at the step and not 2 s later
+TEST(mediaclock_timebase, a_step_held_over_many_pairs_is_counted_at_its_first)
+{
+    TimebaseEstimator fit{TimebaseEstimatorParams::follower(TimebaseEstimatorParams::rtcp_sender_reports())};
+    Source source{48000, 480, 12e-6, 500};
+    int64_t now = NOW_NS;
+    run_for(fit, source, now, 5'000 * MS);
+    double const stepped_source_ns = source.source_ns_at(now);
+    source.step(-50'000);
+    run_for(fit, source, now, 3'000 * MS);
+    auto const status = fit.status();
+    EXPECT_EQ(status.discontinuities, uint32_t{1});
+    EXPECT_TRUE(std::abs(static_cast<double>(status.last_discontinuity_source_ns) - stepped_source_ns) < 20'000'000);
+    EXPECT_TRUE(std::abs(std::abs(status.last_discontinuity_step_ns) - 50'000) < 2'000);
 }
 
 TEST_MAIN(padl_mediaclock, mediaclock_timebase_test)

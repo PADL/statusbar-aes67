@@ -172,6 +172,10 @@ struct TimebaseEstimatorStatus
     uint32_t outliers{0};           ///< held pairs dropped as outliers
     uint32_t pairs{0};              ///< pairs in the window
     bool step_suspected{false};     ///< pairs are being held as a possible step, not yet confirmed or dropped
+    /// Steps confirmed from held pairs, a step of a fit too short to count in `steps` included: every move of the source.
+    uint32_t discontinuities{0};
+    int64_t last_discontinuity_source_ns{0};  ///< the source's time at the last one's first pair, ns (the moved timescale)
+    int64_t last_discontinuity_step_ns{0};    ///< its size: that pair against the fit before it, in source ns
 };
 
 /// Least-squares fit of a domain's time against PTP time over a window of pairs; control thread only, no allocation.
@@ -261,6 +265,8 @@ class TimebaseEstimator
     void hold(Pair const& p) noexcept;
     /// Restarts the window from the pairs held: a step when the fit spanned lock_pairs.
     void confirm_step() noexcept;
+    /// confirm_step()'s move counted with its source time and size (TimebaseEstimatorStatus::discontinuities).
+    void count_discontinuity() noexcept;
     /// keep_lock_on_step's step: the window restarted from the `held` pairs, the timebase moved onto them at its rate.
     void keep_lock_across_step(size_t held) noexcept;
     /// After keep_lock_across_step(): the window's refit published as it grows, until it locks as before (or loses
@@ -302,6 +308,7 @@ class TimebaseEstimator
     std::array<Pair, MAX_STEP_PAIRS> held_{};  // the newest of the pairs held, oldest first
     size_t held_count_{0};                     // pairs held in a row (held_ keeps the last MAX_STEP_PAIRS)
     int64_t held_first_ns_{0};                 // PTP time of the first pair held
+    Pair held_first_{};                        // the first pair held, kept when held_ has moved on past it
 
     bool have_reference_{false};
     int64_t last_reference_ns_{0};  // newest pair accepted, fitted or held
@@ -329,6 +336,9 @@ class TimebaseEstimator
     Timebase published_{Timebase::identity()};
     int64_t last_step_ns_{0};
     uint32_t steps_{0};
+    uint32_t discontinuities_{0};
+    int64_t last_discontinuity_source_ns_{0};
+    int64_t last_discontinuity_step_ns_{0};
     uint32_t outliers_{0};
 };
 
