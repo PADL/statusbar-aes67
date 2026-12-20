@@ -163,6 +163,13 @@ struct TimebaseEstimatorParams
     }
 };
 
+/// Whose timescale an absolute fit's source keeps across a step of the reference (TimebaseEstimator::shift_reference()).
+enum class SourceTimescale : uint8_t
+{
+    reference,    ///< the reference's: the source stepped with it (a member on the reference's grandmaster)
+    independent,  ///< its own: the source did not step (another network's grandmaster)
+};
+
 /// A domain's fit state, for reporting.
 struct TimebaseEstimatorStatus
 {
@@ -227,8 +234,9 @@ class TimebaseEstimator
     /// The reference timescale stepped by `step_ns` (new minus old) at `at_ns`, its instant on the stepped timescale: the
     /// timebase and the pairs from before it move onto the stepped timescale, so the domain's time at the stepped time is
     /// what it was and the source's pairs after it fit on as before. A pair already stamped on the stepped timescale stays,
-    /// however late at_ns is told. Nothing for an absolute fit (its source's own time).
-    void shift_reference(int64_t step_ns, int64_t at_ns) noexcept;
+    /// however late at_ns is told. Nothing for an absolute fit whose `source` stepped with the reference (the default);
+    /// one whose source is independent moves as any fit does, its domain time still its source's own.
+    void shift_reference(int64_t step_ns, int64_t at_ns, SourceTimescale source = SourceTimescale::reference) noexcept;
     /// Whether `sample`, not yet fed, is stamped on the reference timescale stepped by `step_ns` at `at_ns`, so a caller
     /// feeds it after shift_reference() and an earlier one before: placed against the fit as shift_reference() places its
     /// own pairs. One of a new source epoch or rate, which restarts the window, is after; a hold is placed by its time.

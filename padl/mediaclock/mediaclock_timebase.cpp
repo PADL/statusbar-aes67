@@ -504,9 +504,9 @@ void TimebaseEstimator::forget_source() noexcept
     following_ = false;
 }
 
-void TimebaseEstimator::shift_reference(int64_t const step_ns, int64_t const at_ns) noexcept
+void TimebaseEstimator::shift_reference(int64_t const step_ns, int64_t const at_ns, SourceTimescale const source) noexcept
 {
-    if (params_.absolute) {
+    if (params_.absolute && source == SourceTimescale::reference) {
         return;  // its domain time is its source's own: it steps with it
     }
     shift_pairs(step_ns, at_ns);

@@ -1266,7 +1266,8 @@ TEST(mediaclock_timebase, a_reference_step_while_a_step_is_held_keeps_its_size)
     EXPECT_TRUE(std::abs(std::abs(status.last_discontinuity_step_ns) - 50'000) < 2'000);
 }
 
-// An absolute fit's domain time is its source's own (a member PTP): a reference step leaves it to its own step rule.
+// An absolute fit's domain time is its source's own (a member PTP): a reference step its source stepped with, the
+// default, leaves it to its own step rule.
 TEST(mediaclock_timebase, a_reference_step_leaves_an_absolute_fit_alone)
 {
     TimebaseEstimator fit{TimebaseEstimatorParams::phc_pairs()};
@@ -1278,6 +1279,37 @@ TEST(mediaclock_timebase, a_reference_step_leaves_an_absolute_fit_alone)
     fit.shift_reference(1'000'000'000, now);
     EXPECT_FALSE(fit.update(now));
     EXPECT_TRUE(fit.timebase() == before);
+}
+
+// A member PTP on another network's grandmaster (an absolute fit whose source is independent): its reference stepping by
+// +1 s or -0.5 s, told after a pair stamped on the stepped timescale, its domain time at the stepped time is what it was;
+// it stays locked in the same epoch with no step, the pairs after fit on, and its time is still its source's own.
+TEST(mediaclock_timebase, a_reference_step_moves_an_independent_absolute_fit)
+{
+    for (int64_t const step : {int64_t{1'000'000'000}, int64_t{-500'000'000}}) {
+        TimebaseEstimator fit{TimebaseEstimatorParams::phc_pairs()};
+        Source source{1'000'000'000, 62'500'000, 10e-6, 100};
+        source.start_at(static_cast<uint64_t>(NOW_NS - 5'000'000'000LL));
+        int64_t now = NOW_NS;
+        run_for(fit, source, now, 10'000 * MS);
+        auto const before = fit.timebase();
+        source.step(-step);  // from here its pairs read on the stepped timescale
+        now += step;
+        int64_t const stepped_at = now;
+        now += 65 * MS;
+        source.feed_until(fit, now);
+        fit.shift_reference(step, now, SourceTimescale::independent);
+        EXPECT_TRUE(fit.update(now));
+        EXPECT_TRUE(std::abs(fit.timebase().to_domain(stepped_at) - before.to_domain(stepped_at - step)) < 50);
+        Continuity continuity;
+        run_for(fit, source, now, 3'000 * MS, [&](Timebase const& b, bool) { continuity.observe(b, fit.timebase(), now); });
+        auto const after = fit.timebase();
+        EXPECT_TRUE(fit.status().locked && after.locked && after.epoch == before.epoch);
+        EXPECT_EQ(fit.status().steps, uint32_t{0});
+        EXPECT_EQ(after.reference_shift_ns, step);
+        EXPECT_TRUE(continuity.max_publish_jump < 50);
+        EXPECT_TRUE(std::abs(after.to_domain(now) - source.absolute_ns_at(now)) < 50);
+    }
 }
 
 TEST_MAIN(padl_mediaclock, mediaclock_timebase_test)
