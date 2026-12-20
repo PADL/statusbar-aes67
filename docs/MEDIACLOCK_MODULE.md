@@ -193,6 +193,15 @@ auto domain_index(std::int64_t ptp_now_ns, PtpMediaClock clock) -> std::uint64_t
   preset (`follower(params)`, clamped) with the window dropped and the timebase continuous: one fit
   across a domain's sources. A follower's `running` is true from construction (its outputs always send), so a
   consumer that waits for a lock reads the epoch instead.
+- `shift_reference(step_ns, at_ns)` carries a fit across a step of its reference timescale (a new gPTP
+  grandmaster at another time) when its domain should not step: the timebase, the fit's line and the pairs
+  from before the step move by `step_ns`, so domain time at the stepped time is what it was. A pair is from
+  before the step when the fit places it nearer its line than a step off it, so a pair already stamped on the
+  stepped timescale (held as a possible step) is not moved twice however late `at_ns` is told; without a fit,
+  the stamps before `at_ns` (before `at_ns - step_ns` for a backward step) move. `Timebase::reference_shift_ns`
+  sums the steps a fit was moved by, kept across its locks, so a reader that saw the step itself (and moved its
+  copy of the timebase meanwhile) tells when the published one is on the stepped timescale. An `absolute` fit is
+  left to its own step rule.
 - A pair whose PTP time is not after the newest one is ignored: a step backwards by more
   than the pair interval loses the pairs until they pass it.
 

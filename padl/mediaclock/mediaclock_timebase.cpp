@@ -227,7 +227,8 @@ void TimebaseEstimator::keep_lock_across_step(size_t const held) noexcept
         .epoch = kept.epoch + 1,
         .running = true,
         .locked = true,
-        .restarts = kept.restarts};
+        .restarts = kept.restarts,
+        .reference_shift_ns = kept.reference_shift_ns};
     state_ = State::locked;
     last_good_ns_ = newest().reference_ns;
     after_step_ = true;
@@ -351,6 +352,7 @@ auto TimebaseEstimator::locked_timebase() const noexcept -> Timebase
         .running = true,
         .locked = true,
         .restarts = published_.restarts,
+        .reference_shift_ns = published_.reference_shift_ns,
     };
 }
 
@@ -488,6 +490,7 @@ void TimebaseEstimator::run_at_reference_rate(int64_t const now_ns) noexcept
         .epoch = published_.epoch + 1,
         .running = true,
         .restarts = published_.restarts,
+        .reference_shift_ns = published_.reference_shift_ns,
     };
     restart();
 }
@@ -499,6 +502,47 @@ void TimebaseEstimator::forget_source() noexcept
     state_ = State::unlocked;
     reference_present_ = false;
     following_ = false;
+}
+
+void TimebaseEstimator::shift_reference(int64_t const step_ns, int64_t const at_ns) noexcept
+{
+    if (params_.absolute) {
+        return;  // its domain time is its source's own: it steps with it
+    }
+    shift_pairs(step_ns, at_ns);
+    anchor_reference_ns_ += step_ns;
+    published_.reference_ns += step_ns;
+    published_.reference_shift_ns += step_ns;
+    last_good_ns_ += step_ns;
+    publish_pending_ = true;
+}
+
+auto TimebaseEstimator::shifted_reference(Pair const& p, int64_t const step_ns, int64_t const at_ns) const noexcept -> int64_t
+{
+    // The fit places a pair from before the step on its line and one stamped after it a step off, wherever at_ns is
+    // told; without a fit, a pair stamped before both ends of the step is from before it.
+    if (!fit_valid_) {
+        return p.reference_ns + (p.reference_ns < std::max(at_ns, at_ns - step_ns) ? step_ns : 0);
+    }
+    double const r = residual(p);
+    return p.reference_ns + (std::abs(r) <= std::abs(r + static_cast<double>(step_ns)) ? step_ns : 0);
+}
+
+void TimebaseEstimator::shift_pairs(int64_t const step_ns, int64_t const at_ns) noexcept
+{
+    size_t const held = std::min(held_count_, MAX_STEP_PAIRS);
+    // The newest pair accepted (the last held while any are) and the first held, placed before their pairs move.
+    int64_t const newest_ns = shifted_reference(
+        held > 0 ? held_[held - 1] : (size_ > 0 ? newest() : Pair{.reference_ns = last_reference_ns_, .source_ns = 0}),
+        step_ns,
+        at_ns);
+    held_first_.reference_ns = shifted_reference(held_first_, step_ns, at_ns);
+    held_first_ns_ = held_first_.reference_ns;
+    for (size_t i = 0; i < size_ + held; ++i) {
+        auto& p = i < size_ ? window_[(head_ + i) % params_.window_pairs] : held_[i - size_];
+        p.reference_ns = shifted_reference(p, step_ns, at_ns);
+    }
+    last_reference_ns_ = newest_ns;
 }
 
 auto TimebaseEstimator::status() const noexcept -> TimebaseEstimatorStatus

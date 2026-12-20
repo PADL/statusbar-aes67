@@ -28,6 +28,9 @@ struct Timebase
     bool running{false};   ///< outputs in the domain send: locked or in holdover, a follow_phase fit's always
     bool locked{false};    ///< the fit is locked to its source (not before a lock, not in holdover)
     uint16_t restarts{0};  ///< a follow_phase fit's media clock restarts: a talker toggles mr on each change
+    /// The reference steps the timebase was moved onto (TimebaseEstimator::shift_reference()), summed, ns: a reader
+    /// that saw its reference step tells by it whether this timebase is on the stepped timescale yet.
+    int64_t reference_shift_ns{0};
 
     /// The provisional map before a first lock: domain time is PTP time; not running.
     [[nodiscard]] static constexpr auto identity() noexcept -> Timebase { return Timebase{}; }
@@ -50,9 +53,10 @@ struct Timebase
     friend constexpr auto operator==(Timebase const&, Timebase const&) noexcept -> bool = default;
 };
 
-static_assert(sizeof(Timebase) == 32);
+static_assert(sizeof(Timebase) == 40);
 static_assert(offsetof(Timebase, locked) == 29);
 static_assert(offsetof(Timebase, restarts) == 30);
+static_assert(offsetof(Timebase, reference_shift_ns) == 32);
 static_assert(std::is_trivially_copyable_v<Timebase>);
 
 /// One pair from a domain's source: PTP time, frames since the source's epoch began, the
@@ -220,6 +224,12 @@ class TimebaseEstimator
     /// (window, reference, epoch), the timebase continuous.
     void retune(int64_t now_ns, TimebaseEstimatorParams const& params) noexcept;
 
+    /// The reference timescale stepped by `step_ns` (new minus old) at `at_ns`, its instant on the stepped timescale: the
+    /// timebase and the pairs from before it move onto the stepped timescale, so the domain's time at the stepped time is
+    /// what it was and the source's pairs after it fit on as before. A pair already stamped on the stepped timescale stays,
+    /// however late at_ns is told. Nothing for an absolute fit (its source's own time).
+    void shift_reference(int64_t step_ns, int64_t at_ns) noexcept;
+
     /// Lock state, rate offset, residual and step counts as of the last feed() and update().
     [[nodiscard]] auto status() const noexcept -> TimebaseEstimatorStatus;
 
@@ -282,6 +292,11 @@ class TimebaseEstimator
     [[nodiscard]] auto lose_lock(int64_t now_ns) noexcept -> bool;
     /// The domain constant joining the new timebase to the one in use at `now_ns`: on the source's frame grid when follow_phase.
     [[nodiscard]] auto join_constant(int64_t now_ns) const noexcept -> int64_t;
+    /// shift_reference()'s pairs: each in the window and each held that is from before the step, moved by `step_ns`.
+    void shift_pairs(int64_t step_ns, int64_t at_ns) noexcept;
+    /// `p`'s reference time after a reference step of `step_ns` at `at_ns`: moved when `p` is from before it (nearer the
+    /// fit than a step off it), else as it is.
+    [[nodiscard]] auto shifted_reference(Pair const& p, int64_t step_ns, int64_t at_ns) const noexcept -> int64_t;
     /// A media clock restart: counted in the published timebase, which update() publishes.
     void restart() noexcept;
     /// Drops the window: the fit is unlocked until its source locks afresh.

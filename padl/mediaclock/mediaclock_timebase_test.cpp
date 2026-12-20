@@ -1134,4 +1134,126 @@ TEST(mediaclock_timebase, a_step_held_over_many_pairs_is_counted_at_its_first)
     EXPECT_TRUE(std::abs(std::abs(status.last_discontinuity_step_ns) - 50'000) < 2'000);
 }
 
+//
+// A step of the reference timescale - shift_reference()
+//
+
+// A CRF follower locked 12 ppm fast, its reference stepping either way by under a quarter of the CRF's 2 ms event, where
+// a CRF input's count runs on as before: told the step 4 ms late, after two pairs stamped on the stepped timescale, the
+// domain's time at the stepped time is what it was, those pairs are not moved twice, the pairs after fit on in the same
+// epoch with no step or restart, and the events stay on the frame grid.
+TEST(mediaclock_timebase, a_reference_step_moves_a_follower_s_timebase_with_it)
+{
+    for (int64_t const step : {int64_t{300'017}, int64_t{120'003}, int64_t{-250'001}}) {
+        TimebaseEstimator fit{TimebaseEstimatorParams::crf_follower()};
+        Source source{48000, 96, 12e-6, 200};
+        int64_t now = NOW_NS;
+        run_for(fit, source, now, 3'000 * MS);
+        auto const before = fit.timebase();
+        EXPECT_TRUE(fit.status().locked);
+        source.step(-step);  // from here its stamps read on the stepped timescale
+        now += step;
+        int64_t const stepped_at = now;
+        now += 4 * MS;
+        source.feed_until(fit, now);
+        fit.shift_reference(step, now);  // later than the step: its instant as a slow detector tells it
+        EXPECT_TRUE(fit.update(now));
+        EXPECT_TRUE(std::abs(fit.timebase().to_domain(stepped_at) - before.to_domain(stepped_at - step)) <= 1);
+        Continuity continuity;
+        run_for(fit, source, now, 2'000 * MS, [&](Timebase const& b, bool) { continuity.observe(b, fit.timebase(), now); });
+        auto const after = fit.timebase();
+        EXPECT_TRUE(fit.status().locked && after.locked);
+        EXPECT_TRUE(after.epoch == before.epoch && after.restarts == before.restarts);
+        EXPECT_EQ(after.reference_shift_ns, step);  // the stepped timescale's, as a reader checks
+        EXPECT_EQ(fit.status().steps, uint32_t{0});
+        EXPECT_TRUE(continuity.max_publish_jump < 50);
+        EXPECT_TRUE(std::abs(after.to_domain(now) - before.to_domain(now - step)) < 100);
+        EXPECT_TRUE(off_frame_grid_ns(after.to_domain(source.ptp_of_frame(235'200))) < 100);
+    }
+}
+
+// Where a CRF input starts a new epoch at the step (one over 1 s, or off the event grid, or backward past the last
+// stamp), the reference step keeps the domain's time at once and the fit relocks on the new epoch's grid, one restart,
+// within half a frame.
+TEST(mediaclock_timebase, a_reference_step_with_a_new_crf_epoch_relocks_within_half_a_frame)
+{
+    for (int64_t const step : {int64_t{1'234'567'891}, int64_t{-987'654'321}, int64_t{-1'200'333}, int64_t{2'345'678}}) {
+        TimebaseEstimator fit{TimebaseEstimatorParams::crf_follower()};
+        Source source{48000, 96, 12e-6, 200};
+        int64_t now = NOW_NS;
+        run_for(fit, source, now, 3'000 * MS);
+        auto const before = fit.timebase();
+        source.restart(48000, 96, 12e-6);  // the count from zero at the stepped timescale's next stamp
+        source.step(-step);
+        now += step;
+        fit.shift_reference(step, now);
+        EXPECT_TRUE(fit.update(now));
+        EXPECT_TRUE(std::abs(fit.timebase().to_domain(now) - before.to_domain(now - step)) <= 1);
+        run_for(fit, source, now, 3'000 * MS);
+        auto const after = fit.timebase();
+        EXPECT_TRUE(fit.status().locked && after.locked);
+        EXPECT_EQ(after.restarts, static_cast<uint16_t>(before.restarts + 1));
+        EXPECT_EQ(after.reference_shift_ns, step);                                            // kept across the relock
+        EXPECT_TRUE(std::abs(after.to_domain(now) - before.to_domain(now - step)) < 10'417);  // half a 48 kHz frame
+        EXPECT_TRUE(off_frame_grid_ns(after.to_domain(source.ptp_of_frame(96'000))) < 100);
+    }
+}
+
+// The stepped pairs the fit was fed before the step was told are held, not fitted: told late, those after go on in
+// place, the held ones neither moved twice nor counted as a step, for a step larger or smaller than the lateness.
+TEST(mediaclock_timebase, pairs_fed_before_a_reference_step_is_told_are_no_step)
+{
+    for (int64_t const step : {int64_t{25'000'000}, int64_t{300'017}}) {
+        TimebaseEstimator fit{TimebaseEstimatorParams::crf_follower()};
+        Source source{48000, 96, -20e-6, 200};
+        int64_t now = NOW_NS;
+        run_for(fit, source, now, 3'000 * MS);
+        auto const before = fit.timebase();
+        source.step(-step);
+        now += step + (4 * MS);
+        source.feed_until(fit, now);  // two stamped on the stepped timescale
+        fit.shift_reference(step, now);
+        run_for(fit, source, now, 2'000 * MS);
+        EXPECT_TRUE(fit.status().locked);
+        EXPECT_EQ(fit.status().steps, uint32_t{0});
+        EXPECT_EQ(fit.timebase().restarts, before.restarts);
+        EXPECT_TRUE(std::abs(fit.timebase().to_domain(now) - before.to_domain(now - step)) < 100);
+    }
+}
+
+// An IPMX source's own step, held over far more reports than MAX_STEP_PAIRS when its reference steps by 1 ms: the held
+// reports and the first of them move with the reference, so the step confirmed is the source's own 50 us
+TEST(mediaclock_timebase, a_reference_step_while_a_step_is_held_keeps_its_size)
+{
+    TimebaseEstimator fit{TimebaseEstimatorParams::follower(TimebaseEstimatorParams::rtcp_sender_reports())};
+    Source source{48000, 480, 12e-6, 500};
+    int64_t now = NOW_NS;
+    run_for(fit, source, now, 5'000 * MS);
+    source.step(-50'000);
+    run_for(fit, source, now, 1'000 * MS);  // some hundred reports held
+    EXPECT_TRUE(fit.status().step_suspected && fit.status().discontinuities == 0);
+    constexpr int64_t STEP_NS = 1'000'000;
+    source.step(-STEP_NS);
+    now += STEP_NS;
+    fit.shift_reference(STEP_NS, now);
+    run_for(fit, source, now, 3'000 * MS);
+    auto const status = fit.status();
+    EXPECT_EQ(status.discontinuities, uint32_t{1});
+    EXPECT_TRUE(std::abs(std::abs(status.last_discontinuity_step_ns) - 50'000) < 2'000);
+}
+
+// An absolute fit's domain time is its source's own (a member PTP): a reference step leaves it to its own step rule.
+TEST(mediaclock_timebase, a_reference_step_leaves_an_absolute_fit_alone)
+{
+    TimebaseEstimator fit{TimebaseEstimatorParams::phc_pairs()};
+    Source source{1'000'000'000, 62'500'000, 10e-6, 100};
+    source.start_at(static_cast<uint64_t>(NOW_NS - 5'000'000'000LL));
+    int64_t now = NOW_NS;
+    run_for(fit, source, now, 10'000 * MS);
+    auto const before = fit.timebase();
+    fit.shift_reference(1'000'000'000, now);
+    EXPECT_FALSE(fit.update(now));
+    EXPECT_TRUE(fit.timebase() == before);
+}
+
 TEST_MAIN(padl_mediaclock, mediaclock_timebase_test)
