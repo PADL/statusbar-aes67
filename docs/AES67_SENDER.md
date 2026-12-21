@@ -42,7 +42,17 @@ How the `aes67` module's `Sender` frames, times and describes a stream; the modu
   1 ms at 48 kHz), before `configure()`. The phase adds no latency and leaves the
   timestamps on the index grid.
 - The SSRC is random per `configure()`, the sequence starts at a random value and counts
-  up, and the marker is never set.
+  up, and the marker is never set. `set_fixed_ssrc()`, before `configure()` (refused,
+  `Aes67Error::configured`, after), fixes the SSRC instead and numbers from the index: wherever a
+  run starts or resynchronises its sequence is `index / frames_per_packet` mod 2^16, counting on by
+  one a packet in between, so two senders with the same format, phase and SSRC send identical RTP
+  headers on two networks (SMPTE ST 2022-7 Clause 6) or in two devices. A frame port's run carries
+  the rule (`SendRun::index_numbered`) and its engine's schedule renumbers as the packet path does.
+  A pause keeps the SSRC, and its RTCP session says no BYE until it closes, since the stream
+  resumes under it. `stable_ssrc(key)` derives one from a key every copy of the stream shares (a
+  pair's slot, or a key two devices are given alike), never one leg's interface or address. A
+  random start (RFC 3550 Section 5.1) guards encrypted streams against known-plaintext attack,
+  which AES67 does not use.
 - Frames the provider does not have (`Supply::missing`) are sent as silence and counted
   lost; with no provider (`Supply::none`) silence is sent and nothing is counted. Silence
   is the encoding's (`fill_silence()`): zero bytes for L16/L24/L32, and for AM824 the

@@ -116,6 +116,22 @@ class Sender
         return hash == 0 ? 1 : hash;
     }
 
+    /// Send every run with SSRC `ssrc` (not 0), numbered from the index (PacketSchedule::set_fixed_ssrc()), so senders of
+    /// one stream with the same format, phase and SSRC send identical RTP headers (SMPTE ST 2022-7 Clause 6); a pause
+    /// keeps it, and its RTCP says no BYE until the stream ends. nullopt (the default): random per run (RFC 3550 Section
+    /// 8). Refused (Aes67Error::configured) while configured: set it before configure(), off the real-time thread.
+    [[nodiscard]] auto set_fixed_ssrc(std::optional<uint32_t> ssrc) noexcept -> statusbar::Status;
+    [[nodiscard]] auto fixed_ssrc() const noexcept -> std::optional<uint32_t> { return schedule_.fixed_ssrc(); }
+    /// An SSRC for set_fixed_ssrc() from `stream_key`, the same for the same key and never 0. The key names the stream
+    /// every copy of it shares (a redundant pair's slot, a configured key two devices give alike), never one leg's
+    /// interface or address, so every leg and device derives the one SSRC.
+    [[nodiscard]] static constexpr auto stable_ssrc(std::string_view const stream_key) noexcept -> uint32_t
+    {
+        uint64_t const hash = stable_session_id(stream_key);
+        auto const folded = static_cast<uint32_t>(hash ^ (hash >> 32U));
+        return folded == 0 ? 1 : folded;
+    }
+
     /// The PTP grandmaster ts-refclk names; nullopt until it is known, and ts-refclk then names the interface's
     /// MAC (references()). A change bumps the session version (o=), as configure() does.
     void set_grandmaster(std::optional<Grandmaster> const& grandmaster);
@@ -153,7 +169,7 @@ class Sender
     [[nodiscard]] auto attributes() const noexcept -> std::vector<sdp::Attribute> const& { return attributes_; }
 
     /// Adopt `previous`'s send offset, grandmaster, media clock, name, attributes, SDP session id and version, DSCP, channel
-    /// order, ST 2110 form and Info Block version, so this sender's next configure() announces the same session one version on.
+    /// order, ST 2110 form, fixed SSRC and Info Block version, so this sender's next configure() announces the same session one version on.
     /// Call before configure(), off the real-time thread.
     void continue_from(Sender const& previous);
 
@@ -216,9 +232,9 @@ class Sender
     /// PHC reads (0: untimed; SendPort::send_rendered_at); a frame port's due frames are written at their indices.
     void tick(uint64_t now_index, uint64_t tick_ns) noexcept;
     /// Send nothing until the next tick(), which starts a new run on the index grid with a new SSRC and
-    /// sequence (RFC 3550 Section 8): send_state() is cleared (the RTCP session says BYE), state() reads
-    /// idle, or error while Transport::send_error() (or a frame port's error()) says so. Real-time safe; the ticking
-    /// thread only.
+    /// sequence (RFC 3550 Section 8; a fixed SSRC is kept, set_fixed_ssrc()): send_state() is cleared (the RTCP
+    /// session says BYE, except for a fixed SSRC), state() reads idle, or error while Transport::send_error() (or a frame
+    /// port's error()) says so. Real-time safe; the ticking thread only.
     void pause() noexcept;
 
     /// The stream's SDP, or nullopt when not configured.

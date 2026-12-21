@@ -64,6 +64,9 @@ struct SendRun
     uint16_t first_sequence{0};
     uint64_t first_index{0};  ///< the first packet's first frame, on the plan's grid
     uint32_t send_offset{0};  ///< frames: a packet is due once its last frame is this far behind now
+    /// Numbered from the index (a fixed SSRC, SMPTE ST 2022-7 Clause 6): the port renumbers at every resynchronisation as
+    /// PacketSchedule does, so its packets match the packet path's and another sender's of the stream.
+    bool index_numbered{false};
 
     auto operator==(SendRun const&) const noexcept -> bool = default;
 };

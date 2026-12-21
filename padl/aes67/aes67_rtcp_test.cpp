@@ -279,8 +279,9 @@ struct SenderRig
     Sender sender{STEREO_L24, {}, transport, "Out"};
     std::unique_ptr<RtcpSession> session;
 
-    explicit SenderRig(RtcpSessionOptions opened = options("bridge@10.0.0.2"))
+    explicit SenderRig(RtcpSessionOptions opened = options("bridge@10.0.0.2"), std::optional<uint32_t> const fixed_ssrc = {})
     {
+        (void)sender.set_fixed_ssrc(fixed_ssrc);  // before configure(): never refused
         sender.set_send_offset(0);
         sender.set_grandmaster(GRANDMASTER);
         (void)sender.configure(Destination{.address = GROUP.address, .port = GROUP.port});
@@ -1357,6 +1358,26 @@ TEST(aes67_rtcp, sr_rr_and_bye_round_trip_over_udp_loopback)
     }
     EXPECT_EQ((*talker)->stats().bye_received, uint64_t{1});
     EXPECT_TRUE((*talker)->stats().remote_bye);
+}
+
+// A fixed SSRC (SMPTE ST 2022-7) resumes under itself after a pause: no BYE then, its SRs again, and one BYE at close
+TEST(aes67_rtcp, a_paused_fixed_ssrc_says_no_bye_until_the_stream_ends)
+{
+    SenderRig rig{options("bridge@10.0.0.2"), 0x2022'0007U};
+    rig.run(T0, 30);
+    rig.sender.pause();
+    for (uint64_t t = T0 + (31 * MS); t <= T0 + (60 * MS); t += MS) {
+        rig.session->tick(t);
+    }
+    EXPECT_EQ(rig.session->stats().bye_sent, uint64_t{0});
+    size_t const paused = rig.transport.rtcp_out.size();
+    rig.run(T0 + (61 * MS), 20);
+    EXPECT_EQ(rig.sender.ssrc(), uint32_t{0x2022'0007U});
+    auto const compound = padl::rtp::parse_rtcp(rig.transport.rtcp_out.back());
+    EXPECT_TRUE(rig.transport.rtcp_out.size() > paused && compound && compound->sr && compound->sr->ssrc == 0x2022'0007U);
+    rig.session->close();
+    auto const bye = padl::rtp::parse_rtcp(rig.transport.rtcp_out.back());
+    EXPECT_TRUE(bye.has_value() && bye->bye.has_value() && bye->bye->contains(0x2022'0007U));
 }
 
 TEST_MAIN(padl_aes67, aes67_rtcp_test)

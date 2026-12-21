@@ -186,6 +186,15 @@ auto Sender::gather_from(std::span<FrameRoute const> const routes) -> statusbar:
     return gathered;
 }
 
+auto Sender::set_fixed_ssrc(std::optional<uint32_t> const ssrc) noexcept -> statusbar::Status
+{
+    if (port_) {
+        return statusbar::failure(Aes67Error::configured);  // its run's SSRC and numbering change together, at configure()
+    }
+    schedule_.set_fixed_ssrc(ssrc);
+    return statusbar::success();
+}
+
 void Sender::continue_from(Sender const& previous)
 {  // NOLINT(statusbar-block-statements): the settings carried over, field by field
     send_offset_.store(previous.send_offset(), std::memory_order_relaxed);
@@ -199,6 +208,7 @@ void Sender::continue_from(Sender const& previous)
     dscp_ = previous.dscp_;
     channel_order_ = previous.channel_order_;
     st2110_ = previous.st2110_;
+    schedule_.set_fixed_ssrc(previous.fixed_ssrc());
     info_block_version_ = previous.info_block_version_;
 }
 
@@ -544,7 +554,11 @@ void Sender::start_run(uint64_t const first_index) noexcept
     run_send_offset_ = send_offset_now_;
     run_first_index_ = first_index;
     frames_->start(
-        {.ssrc = ssrc(), .first_sequence = schedule_.sequence(), .first_index = first_index, .send_offset = run_send_offset_});
+        {.ssrc = ssrc(),
+         .first_sequence = schedule_.index_numbered() ? schedule_.index_sequence(first_index) : schedule_.sequence(),
+         .first_index = first_index,
+         .send_offset = run_send_offset_,
+         .index_numbered = schedule_.index_numbered()});
     run_started_ = true;
 }
 

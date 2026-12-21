@@ -4,8 +4,9 @@
 // SPDX-License-Identifier: MIT
 
 /// When an AES67 sender's packets go: the packet grid on the sample index, a packet due once its last frame is the send
-/// offset behind now, resynchronisation, a run held for its first report, and each run's SSRC and sequence (RFC 3550
-/// Section 8). seed() draws from the system; the rest is real-time safe, one thread.
+/// offset behind now, resynchronisation, a run held for its first report, and each run's SSRC and sequence: random
+/// (RFC 3550 Section 8), or fixed and numbered from the sample index (SMPTE ST 2022-7 Clause 6). seed() draws from the
+/// system; the rest is real-time safe, one thread.
 
 #include "padl/aes67/aes67_plan.hpp"
 #include "padl/aes67/aes67_stream.hpp"
@@ -40,18 +41,28 @@ class PacketSchedule
     }
     [[nodiscard]] auto phase() const noexcept -> uint32_t { return phase_; }
 
-    /// A new generator seed from the system, a random SSRC (neither 0 nor the last) and sequence. Not real-time safe.
+    /// Every run's SSRC `ssrc`, its sequence numbered from the index wherever a run starts or resynchronises
+    /// (index_sequence()), so any schedule of the format, phase and SSRC numbers its packets alike (SMPTE ST 2022-7
+    /// Clause 6); nullopt or 0 (the default): random ones, drawn afresh for each run. Before seed().
+    void set_fixed_ssrc(std::optional<uint32_t> const ssrc) noexcept { fixed_ssrc_ = ssrc.value_or(0); }
+    [[nodiscard]] auto fixed_ssrc() const noexcept -> std::optional<uint32_t>
+    {
+        return fixed_ssrc_ != 0 ? std::optional{fixed_ssrc_} : std::nullopt;
+    }
+
+    /// A new generator seed from the system, the run's SSRC (the fixed one, else random: neither 0 nor the current one)
+    /// and sequence. Not real-time safe.
     void seed()
     {
         std::random_device random;
         rng_.seed((uint64_t{random()} << 32U) | random());
-        ssrc_.store(fresh_ssrc(), std::memory_order_relaxed);  // never 0, nor the last run's
+        ssrc_.store(fixed_ssrc_ != 0 ? fixed_ssrc_ : fresh_ssrc(), std::memory_order_relaxed);
         sequence_ = static_cast<uint16_t>(random());
     }
-    /// A new run's SSRC and sequence from the generator, nothing held.
+    /// A new run's SSRC and sequence from the generator (a fixed SSRC kept), nothing held.
     void renew() noexcept
     {
-        ssrc_.store(fresh_ssrc(), std::memory_order_relaxed);
+        ssrc_.store(fixed_ssrc_ != 0 ? fixed_ssrc_ : fresh_ssrc(), std::memory_order_relaxed);
         sequence_ = static_cast<uint16_t>(next_random());
         held_first_.reset();
         placed_ = false;
@@ -60,10 +71,12 @@ class PacketSchedule
     /// default): a run starts at the newest due packet unless held.
     void set_start_lead(uint32_t const frames) noexcept { start_lead_ = frames; }
     [[nodiscard]] auto start_lead() const noexcept -> uint32_t { return start_lead_; }
-    /// Starts `run`, its first packet due now (is_due()): what a frame port's engine does with the run it is given.
+    /// Starts `run`, its first packet due now (is_due()): what a frame port's engine does with the run it is given; a
+    /// run numbered from the index (SendRun::index_numbered) renumbers on each resynchronisation as its sender does.
     void start(SendRun const& run) noexcept
     {
         ssrc_.store(run.ssrc, std::memory_order_relaxed);
+        fixed_ssrc_ = run.index_numbered ? run.ssrc : 0;
         sequence_ = run.first_sequence;
         next_index_ = run_first_ = run.first_index;
         held_first_.reset();
@@ -120,6 +133,14 @@ class PacketSchedule
     /// The current run's SSRC. Any thread.
     [[nodiscard]] auto ssrc() const noexcept -> uint32_t { return ssrc_.load(std::memory_order_relaxed); }
     [[nodiscard]] auto sequence() const noexcept -> uint16_t { return sequence_; }
+    /// Whether runs are numbered from the index: a fixed SSRC.
+    [[nodiscard]] auto index_numbered() const noexcept -> bool { return fixed_ssrc_ != 0; }
+    /// The sequence number index numbering gives the packet whose first frame is `first_index`: its index over
+    /// frames_per_packet, mod 2^16.
+    [[nodiscard]] auto index_sequence(uint64_t const first_index) const noexcept -> uint16_t
+    {
+        return format_.frames_per_packet != 0 ? static_cast<uint16_t>(first_index / format_.frames_per_packet) : 0;
+    }
     /// The first frame of the next packet to send.
     [[nodiscard]] auto next_index() const noexcept -> uint64_t { return next_index_; }
     /// The run's first packet.
@@ -140,6 +161,7 @@ class PacketSchedule
         if (!started_) {
             next_index_ = run_first_ = newest;
             started_ = true;
+            renumber();
         } else if (next_index_ > newest + fpp) {
             // The clock went back. A small step is waited out (nothing is due
             // until now catches up, so no index is sent twice); a large one,
@@ -148,9 +170,11 @@ class PacketSchedule
                 return false;
             }
             next_index_ = newest;
+            renumber();
         } else if (next_index_ + (uint64_t{MAX_BURST} * fpp) <= newest) {
             lost += newest - next_index_;  // too far behind: skip what cannot be sent in time
             next_index_ = newest;
+            renumber();
         }
         return true;
     }
@@ -171,6 +195,7 @@ class PacketSchedule
         }
         next_index_ = run_first_ = *held_first_;
         started_ = true;
+        renumber();
         return true;
     }
 
@@ -182,6 +207,14 @@ class PacketSchedule
         uint64_t const report = hold ? (uint64_t{format_.sample_rate} * FIRST_REPORT_LEAD_US) / 1'000'000 : 0;
         uint64_t const lead = std::max<uint64_t>(report, start_lead_) + fpp - 1;
         return newest + ((lead / fpp) * fpp);
+    }
+
+    /// With index numbering, the sequence from next_index_ (index_sequence()); else unchanged, the run counting on.
+    void renumber() noexcept
+    {
+        if (fixed_ssrc_ != 0) {
+            sequence_ = index_sequence(next_index_);
+        }
     }
 
     /// Draws from rng_ (seeded by seed()): no syscall on the ticking thread.
@@ -201,10 +234,11 @@ class PacketSchedule
     std::atomic<uint32_t> ssrc_{0};
     std::mt19937_64 rng_;
     uint16_t sequence_{0};
+    bool started_{false};
+    bool placed_{false};  ///< start_held() placed a held run's first packet since clear_placed()
     uint32_t phase_{0};
     uint32_t start_lead_{0};
-    bool started_{false};
-    bool placed_{false};                  ///< start_held() placed a held run's first packet since clear_placed()
+    uint32_t fixed_ssrc_{0};              ///< set_fixed_ssrc()'s, 0 for none
     uint64_t next_index_{0};              ///< first frame of the next packet to send
     uint64_t run_first_{0};               ///< the run's first packet
     std::optional<uint64_t> held_first_;  ///< the packet a run held for its first SR starts at

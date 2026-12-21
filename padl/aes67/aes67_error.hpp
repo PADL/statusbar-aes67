@@ -30,6 +30,7 @@ enum class Aes67Error
     not_sender_clocked,       ///< no `mediaclk:sender`: a receiver set to follow the sender's clock refuses it
     rss_not_steered,          ///< a NIC with RSS whose buckets could not all be steered to the AF_XDP queue
     foreign_destination,      ///< a unicast stream whose SDP sends it to another host (RFC 8866 Section 5.7)
+    configured,               ///< a setting a configured sender cannot change: clear() it first
 };
 
 class Aes67ErrorCategory : public std::error_category

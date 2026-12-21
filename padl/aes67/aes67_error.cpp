@@ -40,6 +40,8 @@ auto Aes67ErrorCategory::message(int const ev) const -> std::string
             return "RSS could not be steered to the AF_XDP queue";
         case Aes67Error::foreign_destination:
             return "unicast stream addressed to another host";
+        case Aes67Error::configured:
+            return "not while the sender is configured";
     }
     return "unknown aes67 error";
 }

@@ -1457,4 +1457,85 @@ TEST(aes67_sender, a_stepped_send_offset_is_reached_a_step_a_tick_and_told_once)
     EXPECT_TRUE(consecutive);
 }
 
+// SMPTE ST 2022-7 Clause 6: two senders of one stream with one fixed SSRC, started at different times and on different
+// transports, send byte-identical packets, numbered from the index across a skip and a pause.
+TEST(aes67_sender_fixed_ssrc, two_senders_send_identical_packets)
+{
+    LoopTransport red;
+    LoopTransport blue;
+    PatternSource red_source{6};
+    PatternSource blue_source{6};
+    Sender primary{STEREO_L24, red_source.provider(), red, "Test"};
+    Sender secondary{STEREO_L24, blue_source.provider(), blue, "Test"};
+    for (auto* sender : {&primary, &secondary}) {
+        EXPECT_TRUE(sender->set_fixed_ssrc(Sender::stable_ssrc("plant/AES67Output@1")).has_value());
+        sender->set_packet_phase(18);
+        EXPECT_TRUE(sender->configure(GROUP));
+    }
+    uint64_t const base = (48'000ULL * 1'000'000) + 7;
+    for (uint64_t now = base; now < base + 4800; now += 6) {
+        primary.tick(now, 0);
+        if (now > base + 1000) {
+            secondary.tick(now, 0);  // joins later
+        }
+    }
+    primary.pause();
+    secondary.tick(base + 4800 + (20 * uint64_t{FPP}), 0);  // a skip on one, a pause on the other
+    primary.tick(base + 4800 + (20 * uint64_t{FPP}), 0);
+    EXPECT_EQ(primary.ssrc(), secondary.ssrc());
+    size_t matched = 0;
+    for (auto const& packet : blue.queue) {
+        auto const same = std::ranges::find_if(red.queue, [&](auto const& p) { return p.bytes == packet.bytes; });
+        matched += same != red.queue.end() ? 1 : 0;
+    }
+    EXPECT_EQ(matched, blue.queue.size());
+    for (size_t i = 1; i < red.queue.size(); ++i) {  // across the skip too, the sequence moves as the index does
+        auto const a = padl::rtp::parse_rtp(red.queue[i - 1].bytes);
+        auto const b = padl::rtp::parse_rtp(red.queue[i].bytes);
+        uint32_t const frames = b->header.timestamp.get() - a->header.timestamp.get();
+        EXPECT_EQ(static_cast<uint16_t>(b->header.sequence.get() - a->header.sequence.get()), static_cast<uint16_t>(frames / FPP));
+    }
+}
+
+TEST(aes67_sender_fixed_ssrc, a_frame_ports_run_is_numbered_as_the_packet_path_across_a_skip)
+{
+    TwoSenders senders{0, 18};
+    EXPECT_TRUE(senders.packet.set_fixed_ssrc(77).has_value() && senders.frame.set_fixed_ssrc(77).has_value());
+    EXPECT_TRUE(senders.configure(GROUP));
+    uint64_t const base = (48'000ULL * 1'000'000) + 7;
+    for (uint64_t now = base; now < base + 3000; now += 6) {
+        senders.tick(now);
+    }
+    senders.tick(base + 3000 + (20 * uint64_t{FPP}));  // a stall: both skip ahead
+    for (uint64_t now = base + 3006 + (20 * uint64_t{FPP}); now < base + 6000; now += 6) {
+        senders.tick(now);
+    }
+    EXPECT_EQ(senders.packets.queue.size(), senders.frames.queue.size());
+    for (size_t i = 0; i < std::min(senders.packets.queue.size(), senders.frames.queue.size()); ++i) {
+        EXPECT_TRUE(senders.packets.queue[i].bytes == senders.frames.queue[i].bytes);  // header and payload alike
+    }
+    EXPECT_TRUE(!senders.frames.frame_tx->runs.empty() && senders.frames.frame_tx->runs[0].index_numbered);
+}
+
+TEST(aes67_sender_fixed_ssrc, it_is_set_before_configure_kept_by_a_pause_and_carried_over)
+{
+    LoopTransport transport;
+    PatternSource source{6};
+    Sender sender{STEREO_L24, source.provider(), transport, "Test"};
+    EXPECT_FALSE(sender.fixed_ssrc().has_value());
+    EXPECT_TRUE(sender.set_fixed_ssrc(5).has_value());
+    Sender next{STEREO_L24, source.provider(), transport, "Test"};
+    next.continue_from(sender);
+    EXPECT_TRUE(next.configure(GROUP));
+    EXPECT_EQ(next.ssrc(), uint32_t{5});
+    auto const refused = next.set_fixed_ssrc(6);  // configured: the run's SSRC and numbering would change apart
+    EXPECT_TRUE(!refused && refused.error() == make_error_code(Aes67Error::configured) && next.fixed_ssrc() == 5U);
+    next.pause();
+    next.tick(48'000ULL * 1'000'000, 0);
+    EXPECT_EQ(next.ssrc(), uint32_t{5});
+    EXPECT_EQ(Sender::stable_ssrc("plant/AES67Output@1"), Sender::stable_ssrc("plant/AES67Output@1"));
+    EXPECT_NE(Sender::stable_ssrc("plant/AES67Output@1"), Sender::stable_ssrc("plant/AES67Output@2"));
+    EXPECT_NE(Sender::stable_ssrc(""), uint32_t{0});
+}
+
 TEST_MAIN(padl_aes67, aes67_sender_test)

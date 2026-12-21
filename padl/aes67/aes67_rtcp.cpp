@@ -223,7 +223,9 @@ void RtcpSession::notify_sending() noexcept
     // SR has sent no packet: not sending.
     SendState const state = sender_->send_state();
     uint32_t const sending = state.sent ? state.ssrc : 0;
-    if (sending_ssrc_ != 0 && sending != sending_ssrc_) {
+    // A fixed SSRC paused resumes under itself: its BYE waits for close(), when the stream ends.
+    bool const resumes = sending == 0 && sender_->fixed_ssrc() == sending_ssrc_;
+    if (sending_ssrc_ != 0 && sending != sending_ssrc_ && !resumes) {
         bool const sent = send_bye(sending_ssrc_);
         stats_.bye_sent += sent ? 1 : 0;
         stopped_bye_ = sent && sending == 0;  // still sending (a new SSRC): close() owes its BYE
