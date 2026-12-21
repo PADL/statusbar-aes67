@@ -1087,6 +1087,71 @@ TEST(mediaclock_timebase, the_timebase_says_whether_the_fit_is_locked)
     EXPECT_TRUE(fit.timebase().running && !fit.timebase().locked && fit.status().holdover);
 }
 
+namespace {
+
+/// What a fit did while its source slewed: how far its timebase strayed, and whether it stayed running and locked.
+struct Slewed
+{
+    int64_t worst_ns{0};
+    bool stayed_running{true};
+    bool stayed_locked{true};
+    uint32_t epochs{0};
+};
+
+/// A locked 16 Hz PHC fit with `params` through two minutes of its PHC slewed as a servo relocking after a fault does:
+/// up to 200 us off and back, its rate set anew every 125 ms (a gPTP Sync), up to about 60 ppm, 20 ppm/s.
+auto slew_phc(TimebaseEstimatorParams const& params) -> Slewed
+{
+    TimebaseEstimator fit{params};
+    Source source{1'000'000'000, 62'500'000, 0.0, 100};
+    source.start_at(static_cast<uint64_t>(NOW_NS));
+    int64_t now = NOW_NS;
+    run_for(fit, source, now, 10'000 * MS);
+    EXPECT_TRUE(fit.timebase().locked);
+    constexpr double AMPLITUDE_NS = 200'000.0;
+    constexpr double PERIOD_S = 20.0;
+    constexpr double DECAY_S = 60.0;
+    constexpr int64_t SYNC_NS = 125 * MS;
+    auto const offset_ns = [&](double const t) {
+        return AMPLITUDE_NS * std::exp(-t / DECAY_S) * std::sin(2.0 * std::acos(-1.0) * t / PERIOD_S);
+    };
+    int64_t const start = now;
+    uint32_t const epoch = fit.timebase().epoch;
+    Slewed slewed{};
+    run_for(fit, source, now, 120'000 * MS, [&](Timebase const&, bool) {
+        if ((now - start) % SYNC_NS == 0) {
+            double const t = static_cast<double>(now - start) / 1e9;
+            source.set_rate_offset((offset_ns(t + 0.125) - offset_ns(t)) / static_cast<double>(SYNC_NS));
+        }
+        auto const& timebase = fit.timebase();
+        slewed.stayed_running = slewed.stayed_running && timebase.running;
+        slewed.stayed_locked = slewed.stayed_locked && timebase.locked;
+        if (timebase.running) {
+            slewed.worst_ns = std::max(slewed.worst_ns, std::abs(timebase.to_domain(now) - source.absolute_ns_at(now)));
+        }
+    });
+    slewed.epochs = fit.timebase().epoch - epoch;
+    return slewed;
+}
+
+}  // namespace
+
+// A PHC its servo slews back onto the same grandmaster (linuxptp's relock after a synchronization fault) moves its fit
+// past the step threshold again and again. keep_lock_while_settling keeps the lock across each of those steps, so the
+// fit follows the PHC within a sample at 48 kHz, running and locked throughout; without it, a step within the lock
+// window of the last restarts the fit, which stops.
+TEST(mediaclock_timebase, a_fit_kept_locked_while_settling_follows_a_slewing_phc)
+{
+    auto params = pairs_kept_across_steps();
+    params.keep_lock_while_settling = true;
+    auto const followed = slew_phc(params);
+    EXPECT_TRUE(followed.stayed_running && followed.stayed_locked);
+    EXPECT_TRUE(followed.epochs > 1);         // the slew moved it past the step threshold more than once
+    EXPECT_TRUE(followed.worst_ns < 20'000);  // within a 48 kHz sample of a PHC moving up to 200 us
+    auto const restarted = slew_phc(pairs_kept_across_steps());
+    EXPECT_FALSE(restarted.stayed_running);
+}
+
 // Every move of the source is counted with its instant on the source's timescale and its size: a step of a locked
 // absolute fit that keeps its lock, and a second step within the lock window after it, which only restarts the fit
 // (not counted in `steps`); a rate change after a long holdover is none

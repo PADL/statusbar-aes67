@@ -203,7 +203,8 @@ void TimebaseEstimator::confirm_step() noexcept
         last_step_ns_ = held_first_ns_;
     }
     size_t const n = std::min(held_count_, MAX_STEP_PAIRS);
-    if (stepped && params_.keep_lock_on_step && params_.absolute && state_ == State::locked) {
+    bool const settling = after_step_ && params_.keep_lock_while_settling;  // a short fit, its lock kept from the last step
+    if ((stepped || settling) && params_.keep_lock_on_step && params_.absolute && state_ == State::locked) {
         keep_lock_across_step(n);
         return;
     }
@@ -233,6 +234,20 @@ void TimebaseEstimator::keep_lock_across_step(size_t const held) noexcept
     last_good_ns_ = newest().reference_ns;
     after_step_ = true;
     publish_pending_ = true;
+}
+
+auto TimebaseEstimator::settle_window() noexcept -> bool
+{
+    bool const kept = params_.keep_lock_while_settling && params_.keep_lock_on_step && params_.absolute;
+    if (!kept || state_ != State::locked || !reference_present_ || !fit_valid_ || held_count_ != 0 || size_ < check_pairs()) {
+        return false;
+    }
+    size_t const n = std::min<size_t>(check_pairs(), MAX_STEP_PAIRS);
+    for (size_t i = 0; i < n; ++i) {
+        held_[i] = pair_at(size_ - n + i);  // the newest, oldest first, as a step's held pairs
+    }
+    keep_lock_across_step(n);
+    return true;
 }
 
 auto TimebaseEstimator::follow_after_step(int64_t const now_ns, bool const refitted) noexcept -> bool
@@ -454,7 +469,7 @@ auto TimebaseEstimator::update(int64_t now_ns) noexcept -> bool
     check_reference(now_ns);
     bool const changed = after_step_         ? follow_after_step(now_ns, refitted)
         : reference_present_ && meets_lock() ? publish_locked(now_ns, refitted)
-                                             : lose_lock(now_ns);
+                                             : settle_window() || lose_lock(now_ns);
     return std::exchange(publish_pending_, false) || changed;
 }
 

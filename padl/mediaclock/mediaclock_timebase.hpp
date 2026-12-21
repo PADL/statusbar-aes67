@@ -106,6 +106,11 @@ struct TimebaseEstimatorParams
     /// new epoch, the pairs before the step dropped, and its rate is fitted afresh from the pairs after it until the
     /// window locks again. Off: the timebase stops at the step until the fit relocks (16 pairs for phc_pairs()).
     bool keep_lock_on_step{false};
+    /// With keep_lock_on_step: a step confirmed after a kept one, before the window locks again (a PHC its servo is
+    /// still slewing onto the same grandmaster), keeps the lock too, as does a window that stops meeting the lock while
+    /// its reference is present: each restarts the window from its newest pairs, the timebase moved onto them at the rate
+    /// in force, so the fit follows the source's moves. Off: the first restarts the fit, the second holds over.
+    bool keep_lock_while_settling{false};
     /// A media clock follower (clears `absolute`): runs from the start, holds over without end, each lock landing the
     /// source's frames on its frame grid; a loss of the reference, and a lock after it, after a source discontinuity or
     /// moving domain time by over RESTART_NS, each count a restart (IEEE 1722-2016 Clause 4.4.4.3).
@@ -291,6 +296,9 @@ class TimebaseEstimator
     void count_discontinuity() noexcept;
     /// keep_lock_on_step's step: the window restarted from the `held` pairs, the timebase moved onto them at its rate.
     void keep_lock_across_step(size_t held) noexcept;
+    /// keep_lock_while_settling: a locked window that no longer meets the lock while its reference is present (the
+    /// source's rate moving under it) restarted from its newest pairs, the lock kept as across a step; true when it was.
+    [[nodiscard]] auto settle_window() noexcept -> bool;
     /// After keep_lock_across_step(): the window's refit published as it grows, until it locks as before (or loses
     /// its reference); true when the timebase changed.
     [[nodiscard]] auto follow_after_step(int64_t now_ns, bool refitted) noexcept -> bool;
