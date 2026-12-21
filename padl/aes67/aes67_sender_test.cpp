@@ -1538,4 +1538,52 @@ TEST(aes67_sender_fixed_ssrc, it_is_set_before_configure_kept_by_a_pause_and_car
     EXPECT_NE(Sender::stable_ssrc(""), uint32_t{0});
 }
 
+// SMPTE ST 2022-7: a packet lacking frames is withheld, never silence; its sequence number spent, the next packet sent
+TEST(aes67_sender_withhold, a_packet_lacking_frames_is_withheld_and_its_number_spent)
+{
+    LoopTransport transport;
+    PatternSource source{6};
+    Sender sender{STEREO_L24, source.provider(), transport, "Test"};
+    sender.set_send_offset(0);
+    EXPECT_TRUE(sender.set_fixed_ssrc(9).has_value());
+    sender.set_withhold_missing(true);
+    EXPECT_TRUE(sender.configure(Destination{.address = IPv4Address{239, 69, 1, 2}, .port = 5004}));
+    uint64_t const base = 4800 * 48;
+    sender.tick(base - 1, 0);  // [base - 48, base)
+    source.refuse_index = base;
+    sender.tick(base + 47, 0);  // [base, base + 48) lacks frames: withheld
+    source.refuse_index = UINT64_MAX;
+    sender.tick(base + 95, 0);  // [base + 48, base + 96)
+    EXPECT_EQ(transport.queue.size(), size_t{2});
+    auto const before = padl::rtp::parse_rtp(transport.queue[0].bytes);
+    auto const after = padl::rtp::parse_rtp(transport.queue[1].bytes);
+    EXPECT_TRUE(before && after && static_cast<uint16_t>(after->header.sequence.get() - before->header.sequence.get()) == 2);
+    EXPECT_TRUE(after && after->header.timestamp.get() == static_cast<uint32_t>(base + 48));
+    EXPECT_TRUE(after && std::ranges::any_of(after->payload, [](uint8_t const b) { return b != 0; }));
+    EXPECT_EQ(sender.counters().withheld, uint64_t{1});
+    EXPECT_EQ(sender.counters().lost, uint64_t{48});
+    EXPECT_EQ(sender.counters().dropped, uint64_t{0});
+    EXPECT_EQ(sender.counters().packets, uint64_t{2});
+}
+
+// A packet the transport had no TX buffer for is dropped, not withheld, though its frames were missing too
+TEST(aes67_sender_withhold, a_packet_without_a_tx_buffer_is_dropped_even_lacking_frames)
+{
+    LoopTransport transport;
+    PatternSource source{6};
+    Sender sender{STEREO_L24, source.provider(), transport, "Test"};
+    sender.set_send_offset(0);
+    sender.set_withhold_missing(true);
+    EXPECT_TRUE(sender.configure(Destination{.address = IPv4Address{239, 69, 1, 2}, .port = 5004}));
+    uint64_t const base = uint64_t{4800} * 48;
+    sender.tick(base - 1, 0);  // [base - 48, base)
+    transport.refuse = true;
+    source.refuse_index = base;
+    sender.tick(base + 47, 0);  // [base, base + 48): no buffer, and lacking frames
+    EXPECT_EQ(transport.queue.size(), size_t{1});
+    EXPECT_EQ(sender.counters().dropped, uint64_t{1});
+    EXPECT_EQ(sender.counters().withheld, uint64_t{0});
+    EXPECT_EQ(sender.counters().lost, uint64_t{48});
+}
+
 TEST_MAIN(padl_aes67, aes67_sender_test)

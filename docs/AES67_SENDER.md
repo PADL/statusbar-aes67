@@ -54,7 +54,9 @@ How the `aes67` module's `Sender` frames, times and describes a stream; the modu
   random start (RFC 3550 Section 5.1) guards encrypted streams against known-plaintext attack,
   which AES67 does not use.
 - Frames the provider does not have (`Supply::missing`) are sent as silence and counted
-  lost; with no provider (`Supply::none`) silence is sent and nothing is counted. Silence
+  lost, or with `set_withhold_missing()` the packet is withheld instead (`Counters::withheld`,
+  its sequence number spent): a copy of a stream a 2022-7 receiver merges must never carry
+  silence where another copy carries audio (SMPTE ST 2022-7 Clause 7 merges on presence); with no provider (`Supply::none`) silence is sent and nothing is counted. Silence
   is the encoding's (`fill_silence()`): zero bytes for L16/L24/L32, and for AM824 the
   word 0x40000000 per sample (MBLA label, zero sample), since a zero word is IEC 60958
   data. A packet that is not all `Supply::frames` is silence throughout. More

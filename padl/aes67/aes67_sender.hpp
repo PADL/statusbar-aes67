@@ -132,6 +132,13 @@ class Sender
         return folded == 0 ? 1 : folded;
     }
 
+    /// Withhold, rather than send as silence, a packet any of whose frames the provider lacks (Supply::missing): its
+    /// sequence number spent, its frames counted lost and the packet withheld (Counters::withheld), so a receiver merging
+    /// copies of the stream (SMPTE ST 2022-7 Clause 7) uses another copy's. Off (the default): silence. A frame port's
+    /// packets are its own. Any thread; the next packet follows it.
+    void set_withhold_missing(bool const withhold) noexcept { withhold_.store(withhold, std::memory_order_relaxed); }
+    [[nodiscard]] auto withholds_missing() const noexcept -> bool { return withhold_.load(std::memory_order_relaxed); }
+
     /// The PTP grandmaster ts-refclk names; nullopt until it is known, and ts-refclk then names the interface's
     /// MAC (references()). A change bumps the session version (o=), as configure() does.
     void set_grandmaster(std::optional<Grandmaster> const& grandmaster);
@@ -288,7 +295,13 @@ class Sender
     FrameSend* frames_{nullptr};         ///< port_ as a frame port, or nullptr
     SendProgress port_lost_{};           ///< the run and its SendProgress::lost as counters_.lost last counted them
     std::atomic<bool> gathered_{false};  ///< a packet port gathered from elsewhere since configure(): its progress() read
-    uint64_t lost_elsewhere_{0};         ///< lost_elsewhere()
+    bool paused_{false};                 ///< pause() since the last tick()
+    std::atomic<bool> withhold_{false};  ///< set_withhold_missing()
+    bool sender_clock_{false};
+    uint8_t dscp_{rtp::FrameAddressing::DSCP_MEDIA};
+    bool st2110_{false};
+    uint8_t info_block_version_{0};
+    uint64_t lost_elsewhere_{0};  ///< lost_elsewhere()
     Destination destination_;
     std::vector<uint8_t> payload_;  ///< staging, only for a packet the transport had no TX buffer for
 
@@ -319,8 +332,15 @@ class Sender
     [[gnu::noinline]] void place_held() noexcept;
     /// Sends the packets from the schedule's next index up to `newest`, then flushes them.
     void send_until(uint64_t newest) noexcept;
-    /// Renders and queues the packet at the schedule's next index; true when the transport accepted it.
-    [[nodiscard]] auto send_packet(rtp::RtpHeader const& header) noexcept -> bool;
+    /// What became of a packet send_packet() was given.
+    enum class Sent : uint8_t
+    {
+        queued,    ///< the transport accepted it
+        dropped,   ///< the transport refused it, or had no buffer
+        withheld,  ///< its provider lacked frames, and missing ones are withheld
+    };
+    /// Renders and queues the packet at the schedule's next index.
+    [[nodiscard]] auto send_packet(rtp::RtpHeader const& header) noexcept -> Sent;
     /// Flushes the `queued` packets and counts what went out.
     void flush(uint32_t queued, uint32_t run_ssrc) noexcept;
     /// Of `queued` packets, `sent` counted sent (their frames too), the rest dropped.
@@ -359,13 +379,7 @@ class Sender
     [[nodiscard]] auto media_description(statusbar::ip::IPv4Address const& origin, bool multicast) const -> sdp::Media;
 
     PacketSchedule schedule_;
-    bool paused_{false};  ///< pause() since the last tick()
-    bool sender_clock_{false};
-    uint8_t dscp_{rtp::FrameAddressing::DSCP_MEDIA};
     State state_{State::idle};
-    std::string channel_order_;
-    bool st2110_{false};
-    uint8_t info_block_version_{0};
     /// Since the run began: the SR's counts (real-time thread).
     struct RtcpCounts
     {
@@ -374,6 +388,7 @@ class Sender
         bool sent{false};  ///< a packet of the run has gone (SendState::sent)
     };
     RtcpCounts rtcp_counts_{};
+    std::string channel_order_;
     statusbar::itc::SeqlockValue<SendState> send_state_;  ///< real-time -> RTCP session
     uint64_t session_id_{0};
     uint64_t session_version_{0};

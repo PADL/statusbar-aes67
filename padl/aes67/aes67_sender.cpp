@@ -444,31 +444,35 @@ void Sender::send_until(uint64_t const newest) noexcept
     uint32_t const run_ssrc = ssrc();
     uint32_t queued = 0;
     while (schedule_.next_index() <= newest) {
-        if (send_packet(schedule_.header(destination_.payload_type, run_ssrc))) {
-            ++queued;
-        } else {
-            ++counters_.dropped;
-        }
-        schedule_.advance();
+        auto const sent = send_packet(schedule_.header(destination_.payload_type, run_ssrc));
+        queued += sent == Sent::queued ? 1 : 0;
+        counters_.dropped += sent == Sent::dropped ? 1 : 0;
+        counters_.withheld += sent == Sent::withheld ? 1 : 0;
+        schedule_.advance();  // a withheld packet's sequence number is spent too
     }
     flush(queued, run_ssrc);
 }
 
-auto Sender::send_packet(rtp::RtpHeader const& header) noexcept -> bool
+auto Sender::send_packet(rtp::RtpHeader const& header) noexcept -> Sent
 {
     // The provider writes straight into the transport's TX buffer; only when the transport has none
     // to give (the packet is dropped) does it write the staging buffer, so its frames are still counted.
+    // A packet lacking frames, when they are withheld, is abandoned in the buffer (its renderer says false).
     std::optional<Supply> supply;
-    PayloadRenderer const render = [this, &supply](std::span<uint8_t> const payload) noexcept {
+    bool const withhold = withholds_missing();
+    PayloadRenderer const render = [this, &supply, withhold](std::span<uint8_t> const payload) noexcept {
         supply = render_payload(schedule_.next_index(), format_.frames_per_packet, payload);
-        return true;
+        return !withhold || supply != Supply::missing;
     };
     bool const sent = port_->send_rendered_at(header, payload_.size(), render, departure_ns());
     Supply const supplied = supply ? *supply : render_payload(schedule_.next_index(), format_.frames_per_packet, payload_);
     if (supplied == Supply::missing) {
         counters_.lost += format_.frames_per_packet;
     }
-    return sent;
+    if (!supply || !withhold || supplied != Supply::missing) {  // no TX buffer: dropped, whatever its frames
+        return sent ? Sent::queued : Sent::dropped;
+    }
+    return Sent::withheld;
 }
 
 void Sender::flush(uint32_t const queued, uint32_t const run_ssrc) noexcept
