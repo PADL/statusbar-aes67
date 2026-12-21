@@ -12,7 +12,8 @@ TTL included), and audio media over RTP/AVP with L16, L24, L32 and AM824 rtpmaps
 the RFC 7273 reference clock and media clock (`ts-refclk:ptp=...`,
 `mediaclk:direct=<offset>`), RAVENNA's `clock-domain:PTPv2 <n>`, RFC 4570 source
 filters, the RFC 3605 RTCP port (`a=rtcp:`), `a=maxptime` (RFC 8866 Section 6.5) and the ST 2110-30
-Section 6.2.2 channel order (`a=fmtp:<pt> channel-order=SMPTE2110.(...)`) with VSF TR-10-1's `IPMX` declaration beside it. A session may hold several audio media (ST 2022-7 sends the same stream twice);
+Section 6.2.2 channel order (`a=fmtp:<pt> channel-order=SMPTE2110.(...)`) with VSF TR-10-1's `IPMX` declaration beside it. A session may hold several audio media (ST 2022-7 sends the same stream twice), tagged
+`a=mid` and grouped `a=group:DUP` (RFC 5888, RFC 7104; SMPTE ST 2110-10 Section 8.5);
 other media are skipped, and attributes nothing here uses are ignored. Connection, clock,
 media clock, source filter, clock domain and direction may be given at session or media
 level; the `Session::effective_*()` accessors resolve them (media level wins).
@@ -30,6 +31,8 @@ level; the `Session::effective_*()` accessors resolve them (media level wins).
 - `Session::effective_clocks()`, `Session::names_clock()`, `PtpReference::same_clock()` — the references in force for a media, and whether one of them names a given clock (AES67-2023 Clause 8.2).
 - `ts_refclk_value()`, `media_clock_value()` — the text after `a=ts-refclk:` and `a=mediaclk:`, as written; the IPMX Info Block carries the same strings. `ts_refclk_reference()` reads one such value back (an Info Block's): a `ptp=` one as `parse()` does, any other naming no clock. `localmac_value()` — `localmac=` with a MAC (RFC 7273 Section 4.8; VSF TR-10-1 Section 10.4), for `ReferenceClocks::other`.
 - `Media::ipmx` — the primary format's fmtp declares `IPMX` (VSF TR-10-1 Section 10.1).
+- `Group`, `Session::groups`, `Media::mid` — RFC 5888 grouping: `a=group:<semantics> <mid>...` at session level, `a=mid:<tag>` per media. `DUPLICATION` (`DUP`, RFC 7104), `PRIMARY_TAG` and `SECONDARY_TAG` name ST 2022-7's two legs.
+- `duplicated_media()` — the media indices of the first DUP group, in its order (two or more, else none); `duplicated_session()` — one DUP session from two single-media sender sessions, each leg's values written at its own level.
 - `channel_order_channels()` — the channels an ST 2110-30 channel order names, or nullopt for another form.
 - `SdpError` — `enum class`, category `padl.sdp`.
 
@@ -146,14 +149,25 @@ auto ptp_offset(std::string_view text) -> std::optional<uint32_t>
   AES67 never multiplexes, and the `aes67` receiver then refuses RTCP for the stream
   (`rtcp_multiplexed`) while receiving it. `b=` lines (`b=AS`, `b=RS`, `b=RR`) are
   ignored and never written: the RTCP interval is not derived from them.
+- Grouping: `a=group` is read at session level only (at most `Session::MAX_GROUPS`, each with up
+  to `Group::MAX_TAGS` tags), `a=mid` at media level only; a tag or semantics that is not a token
+  is neither read nor written, and a group naming a media that was skipped (video) keeps the tag,
+  which `duplicated_media()` passes over. The semantics is compared without regard to case.
+  `duplicated_session()` moves the session-level connection, clocks and source filter onto each
+  media (ST 2110-10 Annex B's form, every leg with its own `c=`) and keeps the primary's origin,
+  name, extension attributes and version; with one leg's media alone it is that leg's session, no
+  group. The version is the primary's so that it never goes back when a description moves between
+  one leg and two (RFC 8866 Section 5.2): the caller moves the primary's version whenever either
+  leg changes. `duplicated_media()` names no legs for a group with fewer than two media read.
 - `Media::frames_per_packet()` rounds the ptime to whole frames, since a sender may write
   125 µs as `0.12`.
-- Fuzzing: `sdp_parse_fuzzer`, seeded from `fuzz/seeds/sdp_parse_fuzzer/`. Fuzz from a
+- Fuzzing: `sdp_parse_fuzzer` (which also checks that DUP legs lie in the session, once each, and
+  that any session written twice as one DUP session reads back as two tagged legs), seeded from `fuzz/seeds/sdp_parse_fuzzer/`. Fuzz from a
   `-DENABLE_ASAN=ON` build, whose libraries carry ASan too; elsewhere the fuzzers run without
   container-overflow checks (`fuzz/fuzz_asan_options.cpp`), which uninstrumented libraries trip.
 
 ## Further reading
 
-- RFC 8866 — SDP; RFC 7273 — clock source signalling; RFC 4570 — source filters; RFC 3551, RFC 3190 — L16 and L24; RFC 3605 — the RTCP attribute.
+- RFC 8866 — SDP; RFC 5888 — grouping; RFC 7104 — duplication grouping; SMPTE ST 2110-10 Section 8.5; RFC 7273 — clock source signalling; RFC 4570 — source filters; RFC 3551, RFC 3190 — L16 and L24; RFC 3605 — the RTCP attribute.
 - AES67-2023 Clause 8 — session description.
 - [`sap`](SAP_MODULE.md) — announcing and discovering these sessions.

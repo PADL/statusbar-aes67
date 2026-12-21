@@ -5,7 +5,8 @@
 
 /// SDP - RFC 8866 session descriptions, the subset AES67 uses: origin, name, IPv4 connection, L16/L24/L32/AM824 audio
 /// media, ptime, RFC 7273 clocks, RAVENNA clock-domain, RFC 4570 source filters, the RFC 3605 RTCP port, maxptime and
-/// fmtp's channel-order and IPMX, session-level extension attributes (written only); effective_*() resolve the levels.
+/// fmtp's channel-order and IPMX, RFC 5888 media grouping (RFC 7104 duplication, SMPTE ST 2110-10 Section 8.5),
+/// session-level extension attributes (written only); effective_*() resolve the levels.
 
 #include "padl/sdp/sdp_error.hpp"
 #include "statusbar/ieee/ieee.hpp"
@@ -256,6 +257,9 @@ struct Media
     std::string channel_order;
     /// The primary format's fmtp declares `IPMX` (VSF TR-10-1 Section 10.1): read, and written as that fmtp's last parameter.
     bool ipmx{false};
+    /// `a=mid:` (RFC 5888 Section 4), the tag a Group names this media by; empty when absent. A tag that is not a token
+    /// is neither read nor written.
+    std::string mid;
 
     /// The primary format.
     [[nodiscard]] constexpr auto format() const noexcept -> PayloadFormat
@@ -356,11 +360,31 @@ struct Attribute
     auto operator==(Attribute const&) const noexcept -> bool = default;
 };
 
+/// `a=group:<semantics> <mid>...` (RFC 5888 Section 5), session level: media sections, named by their `a=mid` tags,
+/// that belong together. A tag that is not a token, or beyond MAX_TAGS, is neither read nor written.
+struct Group
+{
+    static constexpr size_t MAX_TAGS = 16;
+
+    std::string semantics;  ///< a token: DUPLICATION for RFC 7104's
+    statusbar::sg14::inplace_vector<std::string, MAX_TAGS> mids;
+
+    auto operator==(Group const&) const noexcept -> bool = default;
+};
+
+/// RFC 7104 Section 3's semantics: the grouped media are one RTP stream sent more than once (SMPTE ST 2022-7).
+inline constexpr std::string_view DUPLICATION = "DUP";
+/// The tags a duplicated stream's two media sections carry, as SMPTE ST 2110-10 Annex B writes them.
+inline constexpr std::string_view PRIMARY_TAG = "primary";
+inline constexpr std::string_view SECONDARY_TAG = "secondary";
+
 /// A session description
 struct Session
 {
     /// The most audio media sections parse() reads; a description with more fails too_many_media.
     static constexpr size_t MAX_MEDIA = 16;
+    /// The most groups parse() reads; further ones are ignored.
+    static constexpr size_t MAX_GROUPS = 4;
 
     std::string username{"-"};
     uint64_t session_id{0};
@@ -373,8 +397,9 @@ struct Session
     ReferenceClocks clocks;  ///< a=ts-refclk
     std::optional<MediaClock> media_clock;
     std::optional<SourceFilter> source_filter;
-    std::optional<uint8_t> clock_domain;  ///< a=clock-domain (see effective_clock_domain())
-    std::vector<Attribute> attributes;    ///< written after the other session attributes, in order; parse() leaves it empty
+    std::optional<uint8_t> clock_domain;                        ///< a=clock-domain (see effective_clock_domain())
+    statusbar::sg14::inplace_vector<Group, MAX_GROUPS> groups;  ///< a=group, session level only, in order
+    std::vector<Attribute> attributes;  ///< written after the other session attributes, in order; parse() leaves it empty
     std::vector<Media> media;
 
     [[nodiscard]] auto effective_direction(Media const& m) const noexcept -> Direction
@@ -431,6 +456,15 @@ struct Session
 /// The channels an ST 2110-30 Section 6.2.2 channel order names ("SMPTE2110.(51,ST)" is 8): the sum of its groups,
 /// M 1, DM, ST and LtRt 2, 51 6, 71 8, 222 24, SGRP 4, Unn nn (01-64); nullopt for any other form.
 [[nodiscard]] auto channel_order_channels(std::string_view order) noexcept -> std::optional<uint32_t>;
+
+/// The media one stream is sent on more than once (RFC 7104): the indices into `session.media` of the first DUPLICATION
+/// group's tags, in its order, each the first media with that mid; empty unless two or more name media read.
+[[nodiscard]] auto duplicated_media(Session const& session) -> statusbar::sg14::inplace_vector<size_t, Group::MAX_TAGS>;
+
+/// One SMPTE ST 2110-10 Section 8.5 description of `primary` and `secondary`, the first media of each tagged PRIMARY_TAG
+/// and SECONDARY_TAG and grouped DUPLICATION; with only one leg's media, that leg's session. `primary`'s origin and
+/// version: the caller moves the primary's version on a change of either (SDP_MODULE.md, "Grouping").
+[[nodiscard]] auto duplicated_session(Session const& primary, Session const& secondary) -> Session;
 
 /// Parse a session description (CRLF or LF). Fails without v=0, an IN IP4 origin, s=, t= and a
 /// connection for every audio media kept; unsupported_encoding when none is kept, missing_field for

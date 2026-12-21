@@ -19,4 +19,19 @@ namespace padl::sdp::detail {
     });
 }
 
+/// A token-char (RFC 8866 Section 9): a visible ASCII character other than `"(),/:;<=>?@[\]`.
+[[nodiscard]] constexpr auto is_token_char(char const c) noexcept -> bool
+{
+    constexpr std::string_view excluded{"\"(),/:;<=>?@[\\]"};
+    auto const u = static_cast<unsigned char>(c);
+    return u > ' ' && u < 0x7F && excluded.find(c) == std::string_view::npos;
+}
+
+/// Whether `text` is a token (RFC 8866 Section 9), as an attribute name (Section 5.13) and a media's identification
+/// tag (RFC 5888 Section 4) must be.
+[[nodiscard]] constexpr auto is_sdp_token(std::string_view const text) noexcept -> bool
+{
+    return !text.empty() && std::ranges::all_of(text, is_token_char);
+}
+
 }  // namespace padl::sdp::detail

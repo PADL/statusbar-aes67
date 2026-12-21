@@ -619,7 +619,7 @@ class Parser
         bool media_only;
         auto (Parser::*parse)(std::string_view) -> statusbar::Status;
     };
-    static std::array<AttributeHandler, 10> const ATTRIBUTES;
+    static std::array<AttributeHandler, 12> const ATTRIBUTES;
 
     /// An `a=` line: a direction, or one of ATTRIBUTES; any other is ignored.
     auto attribute(std::string_view rest) -> statusbar::Status
@@ -793,6 +793,33 @@ class Parser
         return statusbar::success();
     }
 
+    /// `a=mid:` (RFC 5888 Section 4): the media's tag when it is a token, else none.
+    auto mid_attribute(std::string_view const rest) -> statusbar::Status
+    {
+        if (detail::is_sdp_token(rest)) {
+            media_->mid = rest;
+        }
+        return statusbar::success();
+    }
+
+    /// `a=group:<semantics> <mid>...` (RFC 5888 Section 5), session level: kept while there is room, its tags that are
+    /// tokens up to Group::MAX_TAGS; one without a token for its semantics is ignored, as is one at media level.
+    auto group_attribute(std::string_view rest) -> statusbar::Status
+    {
+        Group group{.semantics = std::string{next_field(rest, ' ')}};
+        if (media_ != nullptr || !detail::is_sdp_token(group.semantics) || session_.groups.size() >= Session::MAX_GROUPS) {
+            return statusbar::success();
+        }
+        while (!rest.empty()) {
+            auto const tag = next_field(rest, ' ');
+            if (detail::is_sdp_token(tag)) {
+                (void)group.mids.try_push_back(std::string{tag});  // beyond MAX_TAGS, ignored
+            }
+        }
+        session_.groups.push_back(std::move(group));
+        return statusbar::success();
+    }
+
     Session session_;
     Media* media_{nullptr};
     std::vector<PayloadParameters> parameters_;              ///< the current media's, by payload type
@@ -807,7 +834,7 @@ class Parser
     bool unsupported_media_{false};
 };
 
-std::array<Parser::AttributeHandler, 10> const Parser::ATTRIBUTES{{
+std::array<Parser::AttributeHandler, 12> const Parser::ATTRIBUTES{{
     {.name = "ts-refclk", .media_only = false, .parse = &Parser::ts_refclk_attribute},
     {.name = "mediaclk", .media_only = false, .parse = &Parser::mediaclk_attribute},
     {.name = "clock-domain", .media_only = false, .parse = &Parser::clock_domain_attribute},
@@ -818,6 +845,8 @@ std::array<Parser::AttributeHandler, 10> const Parser::ATTRIBUTES{{
     {.name = "ptime", .media_only = true, .parse = &Parser::ptime_attribute},
     {.name = "maxptime", .media_only = true, .parse = &Parser::maxptime_attribute},
     {.name = "fmtp", .media_only = true, .parse = &Parser::fmtp_attribute},
+    {.name = "mid", .media_only = true, .parse = &Parser::mid_attribute},
+    {.name = "group", .media_only = false, .parse = &Parser::group_attribute},
 }};
 
 }  // namespace
@@ -826,6 +855,27 @@ auto PtpReference::same_clock(PtpReference const& other) const noexcept -> bool
 {
     return grandmaster && other.grandmaster && *grandmaster == *other.grandmaster && domain == other.domain &&
         same_protocol(version, other.version);
+}
+
+auto duplicated_media(Session const& session) -> statusbar::sg14::inplace_vector<size_t, Group::MAX_TAGS>
+{
+    statusbar::sg14::inplace_vector<size_t, Group::MAX_TAGS> found;
+    auto const* const group =
+        std::ranges::find_if(session.groups, [](Group const& g) { return detail::equal_ignoring_case(g.semantics, DUPLICATION); });
+    if (group == session.groups.end()) {
+        return found;
+    }
+    for (auto const& tag : group->mids) {
+        auto const media = std::ranges::find(session.media, tag, &Media::mid);
+        auto const index = static_cast<size_t>(media - session.media.begin());
+        if (media != session.media.end() && !std::ranges::contains(found, index)) {
+            found.push_back(index);
+        }
+    }
+    if (found.size() < 2) {
+        found.clear();  // one copy is no duplication
+    }
+    return found;
 }
 
 auto channel_order_channels(std::string_view order) noexcept -> std::optional<uint32_t>

@@ -151,6 +151,12 @@ TEST(sdp, parses_a_2022_7_pair_and_skips_other_media)
     EXPECT_EQ(session->media[1].connection->address, (ip::IPv4Address{239, 20, 0, 1}));
     // no a=mediaclk anywhere: the stream's timestamps are not known to be PTP-locked
     EXPECT_FALSE(session->effective_media_clock_offset(session->media[1]).has_value());
+    EXPECT_EQ(session->media[0].mid, std::string{"primary"});
+    EXPECT_EQ(session->media[1].mid, std::string{"secondary"});
+    EXPECT_EQ(session->groups.size(), size_t{1});
+    EXPECT_EQ(session->groups[0].semantics, std::string{"DUP"});
+    auto const legs = duplicated_media(*session);
+    EXPECT_TRUE(legs.size() == 2 && legs[0] == 0 && legs[1] == 1);
 }
 
 TEST(sdp, refuses_what_a_receiver_cannot_use)
@@ -1065,6 +1071,160 @@ TEST(sdp_attributes, a_session_without_them_is_written_as_before)
     auto const session = parse(DANTE).value_or(Session{});
     EXPECT_TRUE(session.attributes.empty());
     EXPECT_TRUE(to_string(session).find("t=0 0\r\nm=audio") != std::string::npos);
+}
+
+namespace {
+
+/// A sender's description as aes67::Sender writes one: connection at session level, the rest on its media.
+auto leg_session(ip::IPv4Address const& group, ip::IPv4Address const& source, uint64_t const version) -> Session
+{
+    Session session{.session_id = 77, .session_version = version, .origin_address = "10.0.0.9", .name = "Bridge : out 1"};
+    session.connection = Connection{.address = group, .ttl = 32};
+    session.attributes = {{.name = "x-nmos-sender-id", .value = "aee21e39-0000-5000-8000-000000000001"}};
+    session.media.push_back(Media{
+        .port = 5004,
+        .payload_type = 98,
+        .channels = 2,
+        .direction = Direction::recvonly,
+        .clocks = ReferenceClocks::of(PtpReference::naming(*ieee::eui64_from_string("00-1d-c1-ff-fe-10-6c-16"), 0)),
+        .media_clock = MediaClock::direct(0),
+        .source_filter = SourceFilter{.destination = group, .source = source},
+        .clock_domain = 0});
+    return session;
+}
+
+constexpr std::string_view DUPLICATED = "v=0\r\n"
+                                        "o=- 77 1 IN IP4 10.0.0.9\r\n"
+                                        "s=Bridge : out 1\r\n"
+                                        "t=0 0\r\n"
+                                        "a=group:DUP primary secondary\r\n"
+                                        "a=x-nmos-sender-id:aee21e39-0000-5000-8000-000000000001\r\n"
+                                        "m=audio 5004 RTP/AVP 98\r\n"
+                                        "c=IN IP4 239.10.0.1/32\r\n"
+                                        "a=recvonly\r\n"
+                                        "a=rtpmap:98 L24/48000/2\r\n"
+                                        "a=ptime:1\r\n"
+                                        "a=ts-refclk:ptp=IEEE1588-2008:00-1D-C1-FF-FE-10-6C-16:0\r\n"
+                                        "a=mediaclk:direct=0\r\n"
+                                        "a=clock-domain:PTPv2 0\r\n"
+                                        "a=source-filter: incl IN IP4 239.10.0.1 10.0.0.9\r\n"
+                                        "a=mid:primary\r\n"
+                                        "m=audio 5004 RTP/AVP 98\r\n"
+                                        "c=IN IP4 239.20.0.1/32\r\n"
+                                        "a=recvonly\r\n"
+                                        "a=rtpmap:98 L24/48000/2\r\n"
+                                        "a=ptime:1\r\n"
+                                        "a=ts-refclk:ptp=IEEE1588-2008:00-1D-C1-FF-FE-10-6C-16:0\r\n"
+                                        "a=mediaclk:direct=0\r\n"
+                                        "a=clock-domain:PTPv2 0\r\n"
+                                        "a=source-filter: incl IN IP4 239.20.0.1 10.1.0.9\r\n"
+                                        "a=mid:secondary\r\n";
+
+}  // namespace
+
+TEST(sdp_duplication, two_legs_are_written_as_one_dup_session)
+{
+    auto const primary = leg_session(ip::IPv4Address{239, 10, 0, 1}, ip::IPv4Address{10, 0, 0, 9}, 1);
+    auto const secondary = leg_session(ip::IPv4Address{239, 20, 0, 1}, ip::IPv4Address{10, 1, 0, 9}, 2);
+    auto const session = duplicated_session(primary, secondary);
+    EXPECT_EQ(to_string(session), std::string{DUPLICATED});
+}
+
+TEST(sdp_duplication, a_dup_session_round_trips)
+{
+    auto const session = parse(DUPLICATED);
+    EXPECT_TRUE(session.has_value());
+    std::string expected{DUPLICATED};  // parse() reads no extension attribute
+    expected.erase(expected.find("a=x-nmos"), expected.find("m=audio") - expected.find("a=x-nmos"));
+    EXPECT_EQ(to_string(*session), expected);
+    auto const legs = duplicated_media(*session);
+    EXPECT_TRUE(legs.size() == 2 && legs[0] == 0 && legs[1] == 1);
+    EXPECT_EQ(session->effective_connection(session->media[1])->address, (ip::IPv4Address{239, 20, 0, 1}));
+    EXPECT_FALSE(session->connection.has_value());  // each leg's c= on its own media
+}
+
+// The primary's origin and version, which the caller moves on a change of either leg: monotonic from DUP to one leg and back
+TEST(sdp_duplication, the_version_is_the_primarys_and_one_leg_is_no_group)
+{
+    auto primary = leg_session(ip::IPv4Address{239, 10, 0, 1}, ip::IPv4Address{10, 0, 0, 9}, 10);
+    auto const secondary = leg_session(ip::IPv4Address{239, 20, 0, 1}, ip::IPv4Address{10, 1, 0, 9}, 20);
+    auto const dup = duplicated_session(primary, secondary);
+    EXPECT_EQ(dup.session_version, uint64_t{10});
+    ++primary.session_version;  // the secondary went away
+    auto const single = duplicated_session(primary, Session{});
+    EXPECT_TRUE(single == primary && single.groups.empty() && duplicated_media(single).empty());
+    ++primary.session_version;  // and came back
+    auto const again = duplicated_session(primary, secondary);
+    EXPECT_TRUE(dup.session_version < single.session_version && single.session_version < again.session_version);
+    EXPECT_EQ(duplicated_media(again).size(), size_t{2});
+}
+
+TEST(sdp_duplication, the_legs_follow_the_groups_order_and_skip_media_not_read)
+{
+    constexpr std::string_view text = "v=0\r\n"
+                                      "o=- 7 7 IN IP4 10.0.0.9\r\n"
+                                      "s=Reordered\r\n"
+                                      "t=0 0\r\n"
+                                      "a=group:LS a b\r\n"
+                                      "a=group:dup blue video red\r\n"
+                                      "m=audio 5004 RTP/AVP 98\r\n"
+                                      "c=IN IP4 239.10.0.1/32\r\n"
+                                      "a=rtpmap:98 L16/48000/2\r\n"
+                                      "a=mid:red\r\n"
+                                      "m=video 5006 RTP/AVP 96\r\n"
+                                      "c=IN IP4 239.99.0.1/32\r\n"
+                                      "a=rtpmap:96 raw/90000\r\n"
+                                      "a=mid:video\r\n"
+                                      "m=audio 5004 RTP/AVP 98\r\n"
+                                      "c=IN IP4 239.20.0.1/32\r\n"
+                                      "a=rtpmap:98 L16/48000/2\r\n"
+                                      "a=mid:blue\r\n";
+    auto const session = parse(text);
+    EXPECT_TRUE(session.has_value());
+    EXPECT_EQ(session->groups.size(), size_t{2});
+    auto const legs = duplicated_media(*session);  // semantics read without regard to case
+    EXPECT_TRUE(legs.size() == 2 && legs[0] == 1 && legs[1] == 0);
+}
+
+TEST(sdp_duplication, a_session_without_a_dup_group_has_no_legs)
+{
+    auto const session = parse(DANTE);
+    EXPECT_TRUE(duplicated_media(*session).empty());
+    EXPECT_TRUE(session->groups.empty());
+    EXPECT_TRUE(session->media[0].mid.empty());
+}
+
+TEST(sdp_duplication, tags_that_are_not_tokens_and_media_level_groups_are_not_read)
+{
+    std::string text{DUPLICATED};
+    text.replace(text.find("a=mid:secondary"), 15, "a=mid:sec/ondary");
+    text.replace(text.find("a=mid:primary"), 13, "a=mid:primary\r\na=group:DUP x y");
+    auto const session = parse(text);
+    EXPECT_TRUE(session.has_value());
+    EXPECT_TRUE(session->media[1].mid.empty());
+    EXPECT_EQ(session->groups.size(), size_t{1});
+    EXPECT_TRUE(duplicated_media(*session).empty());  // one copy named: no duplication
+}
+
+TEST(sdp_duplication, groups_beyond_the_capacity_are_ignored_and_bad_tags_never_written)
+{
+    std::string text{DUPLICATED};
+    std::string groups;
+    for (size_t i = 0; i < Session::MAX_GROUPS + 2; ++i) {
+        groups += "a=group:LS primary\r\n";
+    }
+    text.insert(text.find("a=group:DUP"), groups);
+    auto session = parse(text);
+    EXPECT_EQ(session->groups.size(), Session::MAX_GROUPS);
+    EXPECT_TRUE(duplicated_media(*session).empty());  // the DUP group was past the capacity
+    session->groups = {};
+    session->groups.push_back(Group{.semantics = "DUP"});
+    session->groups[0].mids.push_back("pri mary");
+    session->groups[0].mids.push_back("secondary");
+    session->media[0].mid = "pri mary";
+    auto const written = to_string(*session);
+    EXPECT_TRUE(written.find("a=group:DUP secondary\r\n") != std::string::npos);
+    EXPECT_TRUE(written.find("pri mary") == std::string::npos);
 }
 
 TEST_MAIN(padl_sdp, sdp_test)

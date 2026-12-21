@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <format>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -50,26 +51,12 @@ auto byte_string(std::string_view const text) -> std::string
     return value;
 }
 
-/// A token-char (RFC 8866 Section 9): a visible ASCII character other than `"(),/:;<=>?@[\]`.
-constexpr auto is_token_char(char const c) noexcept -> bool
-{
-    constexpr std::string_view excluded{"\"(),/:;<=>?@[\\]"};
-    auto const u = static_cast<unsigned char>(c);
-    return u > ' ' && u < 0x7F && excluded.find(c) == std::string_view::npos;
-}
-
 /// An o= username or unicast address as read, else `fallback` when it is empty or holds a space, CR or LF: so a
-/// re-served SDP keeps its origin tuple byte for byte. Not held to the token rule attribute names are (is_sdp_token()).
+/// re-served SDP keeps its origin tuple byte for byte. Not held to the token rule attribute names are (detail::is_sdp_token()).
 auto origin_field(std::string_view const text, std::string_view const fallback) -> std::string_view
 {
     bool const kept = !text.empty() && text.find_first_of(" \r\n") == std::string_view::npos;
     return kept ? text : fallback;
-}
-
-/// Whether `text` is a token (RFC 8866 Section 9), as an attribute name must be (Section 5.13).
-[[nodiscard]] auto is_sdp_token(std::string_view const text) noexcept -> bool
-{
-    return !text.empty() && std::ranges::all_of(text, is_token_char);
 }
 
 /// The line `<prefix><value>`, appended to `text`.
@@ -232,6 +219,38 @@ void write_media(std::string& text, Media const& media)
     if (media.rtcp) {
         write_rtcp(text, *media.rtcp);
     }
+    if (detail::is_sdp_token(media.mid)) {
+        write_line(text, "a=mid:", media.mid);  // RFC 5888 Section 4
+    }
+}
+
+/// Each group whose semantics is a token: `a=group:<semantics>` and its tags that are tokens (RFC 5888 Section 5).
+void write_groups(std::string& text, std::span<Group const> const groups)
+{
+    for (auto const& group : groups) {
+        if (!detail::is_sdp_token(group.semantics)) {
+            continue;
+        }
+        text.append("a=group:").append(group.semantics);
+        for (auto const& tag : group.mids | std::views::filter(detail::is_sdp_token)) {
+            text.append(" ").append(tag);
+        }
+        text += "\r\n";
+    }
+}
+
+/// `session`'s first media with every value in force for it at its own level, tagged `tag`.
+[[nodiscard]] auto standalone_media(Session const& session, std::string_view const tag) -> Media
+{  // NOLINT(statusbar-block-statements): each level-resolved field set in turn
+    Media media = session.media.front();
+    media.direction = session.effective_direction(media);
+    media.connection = session.effective_connection(media);
+    media.clocks = session.effective_references(media);
+    media.media_clock = session.effective_media_clock(media);
+    media.source_filter = session.effective_source_filter(media);
+    media.clock_domain = session.effective_clock_domain(media);
+    media.mid = tag;
+    return media;
 }
 
 /// Each extension attribute whose name is a token and not reserved (is_reserved_attribute()), in order:
@@ -239,7 +258,7 @@ void write_media(std::string& text, Media const& media)
 void write_attributes(std::string& text, std::span<Attribute const> const attributes)
 {
     for (auto const& attribute : attributes) {
-        if (!is_sdp_token(attribute.name) || is_reserved_attribute(attribute.name)) {
+        if (!detail::is_sdp_token(attribute.name) || is_reserved_attribute(attribute.name)) {
             continue;
         }
         auto const value = byte_string(attribute.value);
@@ -263,6 +282,7 @@ void write_session_level(std::string& text, Session const& session)
     write_information_and_connection(text, session);
     text += "t=0 0\r\n";
     write_direction(text, session.direction);
+    write_groups(text, session.groups);
     write_clock_attributes(text, session);
     write_attributes(text, session.attributes);
 }
@@ -313,6 +333,27 @@ auto ts_refclk_text(ReferenceClocks const& clocks) -> std::string
 auto media_clock_value(MediaClock const& clock) -> std::string
 {
     return clock.direct_offset ? std::format("direct={}", *clock.direct_offset) : std::string{"sender"};
+}
+
+auto duplicated_session(Session const& primary, Session const& secondary) -> Session
+{
+    if (primary.media.empty() || secondary.media.empty()) {
+        return primary.media.empty() ? secondary : primary;  // one leg: no group
+    }
+    Session session{
+        .username = primary.username,
+        .session_id = primary.session_id,
+        .session_version = primary.session_version,
+        .origin_address = primary.origin_address,
+        .name = primary.name,
+        .information = primary.information,
+        .attributes = primary.attributes,
+        .media = {standalone_media(primary, PRIMARY_TAG), standalone_media(secondary, SECONDARY_TAG)},
+    };
+    session.groups.push_back(Group{.semantics = std::string{DUPLICATION}});
+    session.groups.back().mids.push_back(std::string{PRIMARY_TAG});
+    session.groups.back().mids.push_back(std::string{SECONDARY_TAG});
+    return session;
 }
 
 auto to_string(Session const& session) -> std::string
