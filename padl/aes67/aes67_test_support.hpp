@@ -222,6 +222,8 @@ class LoopTransport final : public Transport
         }
         /// Each send offset told, recorded in send_offsets.
         void set_send_offset(uint32_t const frames) noexcept override { transport.send_offsets.push_back(frames); }
+        /// Each stepping told, counted in send_offset_steppings.
+        void notify_send_offset_stepping() noexcept override { ++transport.send_offset_steppings; }
         /// While gathering, run 1 with frame_lost frames found missing; else none.
         auto progress() const noexcept -> SendProgress override
         {
@@ -603,6 +605,7 @@ class LoopTransport final : public Transport
     bool packet_gather{false};                                ///< a Tx's gather_from() accepts routes
     std::vector<FrameRoute> gathered;                         ///< the routes a Tx gathers from
     std::vector<uint32_t> send_offsets;                       ///< every send offset a Tx was told
+    uint32_t send_offset_steppings{0};                        ///< every stepping a Tx was told
     std::optional<uint32_t> in_force;                         ///< a Tx's send_offset_in_force()
     bool every_tick{false};                                   ///< drain_every_tick()
     bool refuse_tag{false};                                   ///< set_vlan() refuses a tag, as a socket does

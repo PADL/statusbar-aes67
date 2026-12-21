@@ -43,6 +43,7 @@ Sender::Sender(StreamFormat const& format, FrameProvider provider, Transport& tr
     , name_{std::move(name)}
     , schedule_{format}
     , send_offset_{default_send_offset(format)}
+    , send_offset_now_{default_send_offset(format)}
 {}
 
 auto Sender::configure(Destination const& destination) -> statusbar::Status
@@ -98,7 +99,8 @@ void Sender::adopt_port(std::unique_ptr<SendPort> port) noexcept
 {
     port_ = std::move(port);
     frames_ = port_->frames();
-    port_send_offset_ = UINT32_MAX;  // told at its first tick
+    port_send_offset_ = send_offset_.load(std::memory_order_relaxed);
+    port_->set_send_offset(port_send_offset_);  // before anything asks the port, which never guesses one
     schedule_.set_start_lead(frames_ != nullptr ? frames_->start_lead_frames() : 0);
 }
 
@@ -187,6 +189,7 @@ auto Sender::gather_from(std::span<FrameRoute const> const routes) -> statusbar:
 void Sender::continue_from(Sender const& previous)
 {  // NOLINT(statusbar-block-statements): the settings carried over, field by field
     send_offset_.store(previous.send_offset(), std::memory_order_relaxed);
+    send_offset_step_ = previous.send_offset_step_;
     grandmaster_ = previous.grandmaster_;
     sender_clock_ = previous.sender_clock_;
     name_ = previous.name_;
@@ -374,23 +377,38 @@ void Sender::tick(uint64_t const now_index, uint64_t const tick_ns) noexcept
         state_ = State::ready;
         error_.clear();
     }
+    adopt_send_offset();  // past the return above: its port is open
     if (frames_ != nullptr) [[unlikely]] {
         tick_frames(now_index);
         return;
     }
     if (auto const newest = newest_due(now_index)) {
-        notify_port_send_offset();
         send_until(*newest);
     }
 }
 
-void Sender::notify_port_send_offset() noexcept
+void Sender::adopt_send_offset() noexcept
 {
-    uint32_t const send_offset = send_offset_.load(std::memory_order_relaxed);
-    if (send_offset != port_send_offset_) [[unlikely]] {
-        port_send_offset_ = send_offset;
-        port_->set_send_offset(send_offset);
+    uint32_t const target = send_offset_.load(std::memory_order_relaxed);
+    send_offset_now_ = stepped_toward(target);
+    if (send_offset_now_ != target) {
+        if (std::exchange(port_send_offset_, STEPPING) != STEPPING) [[unlikely]] {
+            port_->notify_send_offset_stepping();  // its packets' departures follow no told one until they settle
+        }
+        return;
     }
+    if (std::exchange(port_send_offset_, target) != target) [[unlikely]] {
+        port_->set_send_offset(target);  // settled there: the one its packets now leave at
+    }
+}
+
+auto Sender::stepped_toward(uint32_t const target) const noexcept -> uint32_t
+{
+    uint32_t const now = send_offset_now_;
+    if (send_offset_step_ == 0 || state_ != State::running) {
+        return target;
+    }
+    return now < target ? std::min(now + send_offset_step_, target) : std::max(now - std::min(now, send_offset_step_), target);
 }
 
 void Sender::place_held() noexcept
@@ -404,8 +422,7 @@ void Sender::place_held() noexcept
 
 auto Sender::newest_due(uint64_t const now_index) noexcept -> std::optional<uint64_t>
 {
-    auto const newest =
-        schedule_.newest_due(now_index, send_offset_.load(std::memory_order_relaxed), holds_for_reports(), counters_.lost);
+    auto const newest = schedule_.newest_due(now_index, send_offset_now_, holds_for_reports(), counters_.lost);
     if (!newest && schedule_.clear_placed()) {
         place_held();
     }
@@ -524,7 +541,7 @@ void Sender::tick_frames(uint64_t const now_index) noexcept
 void Sender::start_run(uint64_t const first_index) noexcept
 {
     stop_run();
-    run_send_offset_ = send_offset_.load(std::memory_order_relaxed);
+    run_send_offset_ = send_offset_now_;
     run_first_index_ = first_index;
     frames_->start(
         {.ssrc = ssrc(), .first_sequence = schedule_.sequence(), .first_index = first_index, .send_offset = run_send_offset_});
@@ -541,10 +558,9 @@ void Sender::stop_run() noexcept
 
 void Sender::follow_send_offset() noexcept
 {
-    uint32_t const send_offset = send_offset_.load(std::memory_order_relaxed);
-    if (send_offset != run_send_offset_) {
-        run_send_offset_ = send_offset;
-        frames_->set_send_offset(send_offset);
+    if (send_offset_now_ != run_send_offset_) {
+        run_send_offset_ = send_offset_now_;
+        frames_->set_send_offset(send_offset_now_);
     }
 }
 

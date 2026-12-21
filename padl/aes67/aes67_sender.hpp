@@ -50,10 +50,18 @@ class Sender
     /// Stop sending.
     void clear() noexcept;
 
-    /// The send offset in frames: a packet is sent once its last frame is this far
-    /// behind now. Default: default_send_offset(). Any thread, real-time safe; the next tick adopts it.
+    /// The send offset in frames its packets settle at: a packet is sent once its last frame is this far behind now.
+    /// Default: default_send_offset(). Any thread, real-time safe; the next tick adopts it, at once or a step a tick
+    /// (set_send_offset_step()). Its port is told it once they settle there (SendPort::set_send_offset()), and told
+    /// when they leave the last one to step (SendPort::notify_send_offset_stepping()).
     void set_send_offset(uint32_t const frames) noexcept { send_offset_.store(frames, std::memory_order_relaxed); }
     [[nodiscard]] auto send_offset() const noexcept -> uint32_t { return send_offset_.load(std::memory_order_relaxed); }
+    /// Frames a tick moves a running sender's packets toward a new send offset, so it pauses or catches up by a packet
+    /// at most and never resynchronises (MAX_BURST); not running, at once. 0 (the default): at once. Before the first tick.
+    void set_send_offset_step(uint32_t const frames) noexcept { send_offset_step_ = frames; }
+    [[nodiscard]] auto send_offset_step() const noexcept -> uint32_t { return send_offset_step_; }
+    /// The send offset this tick's packets were due at: send_offset(), or a step on the way to it. The ticking thread.
+    [[nodiscard]] auto send_offset_now() const noexcept -> uint32_t { return send_offset_now_; }
     /// The send offset its packets leave at while its port names one (SendPort::send_offset_in_force(): another device
     /// gathers them at its own); nullopt: send_offset()'s. Not while it is being configured.
     [[nodiscard]] auto send_offset_in_force() const noexcept -> std::optional<uint32_t>;
@@ -312,8 +320,10 @@ class Sender
     void start_run(uint64_t first_index) noexcept;
     /// Stops the frame port's run, if one was started.
     void stop_run() noexcept;
-    /// Notifies a packet port of its send offset at the first tick and at each change (SendPort::set_send_offset()).
-    void notify_port_send_offset() noexcept;
+    /// This tick's packets moved toward the send offset set, its port told when they leave one or settle at one.
+    void adopt_send_offset() noexcept;
+    /// The send offset this tick's packets are due at on the way to `target`: a step, or at once.
+    [[nodiscard]] auto stepped_toward(uint32_t target) const noexcept -> uint32_t;
     /// Passes a changed send offset on to the frame port's run.
     void follow_send_offset() noexcept;
     /// Writes the packets from the schedule's next index up to `newest` to the frame port, and counts them.
@@ -359,11 +369,14 @@ class Sender
 
     /// This tick's packets' departure: its time plus the place; 0 (untimed) without a tick time.
     [[nodiscard]] auto departure_ns() const noexcept -> uint64_t { return tick_ns_ == 0 ? 0 : tick_ns_ + place_ns_; }
-    std::atomic<uint32_t> send_offset_;
-    uint32_t run_send_offset_{0};            ///< the send offset the frame port's run was given (real-time thread)
-    uint32_t port_send_offset_{UINT32_MAX};  ///< the send offset a packet port was last told (real-time thread)
-    uint64_t run_first_index_{0};            ///< the first index the frame port's run was given (real-time thread)
-    bool run_started_{false};                ///< the frame port has a run (real-time thread)
+    std::atomic<uint32_t> send_offset_;  ///< set_send_offset()'s: the one its packets settle at
+    uint32_t send_offset_now_;           ///< the one this tick's packets are due at (real-time thread)
+    uint32_t send_offset_step_{0};       ///< set_send_offset_step()'s
+    uint32_t run_send_offset_{0};        ///< the send offset the frame port's run was given (real-time thread)
+    static constexpr uint32_t STEPPING = UINT32_MAX;
+    uint32_t port_send_offset_{STEPPING};  ///< the send offset the port was last told, or STEPPING (real-time thread)
+    uint64_t run_first_index_{0};          ///< the first index the frame port's run was given (real-time thread)
+    bool run_started_{false};              ///< the frame port has a run (real-time thread)
     std::optional<statusbar::ieee::VlanTag> vlan_;
     std::atomic<uint32_t> holds_{0};  ///< the ReportHolds held: real-time reads wait-free
     /// One more ReportHold held (`held`) or one fewer, the session version bumped when holds_for_reports() changes.

@@ -23,6 +23,7 @@
 #include <deque>
 #include <memory>
 #include <print>
+#include <span>
 #include <string>
 #include <thread>
 #include <utility>
@@ -1384,7 +1385,7 @@ TEST(aes67_sender, a_gathering_packet_ports_missing_frames_are_counted_lost)
     EXPECT_TRUE(sender.counters().lost == 0 && sender.lost_elsewhere() == 0);
 }
 
-// A packet port is told the send offset at the sender's first tick that sends, and again only when it changes
+// A packet port is told the send offset when its sender opens it, and again only when it changes
 TEST(aes67_sender, a_packet_port_is_told_each_send_offset_once)
 {
     LoopTransport transport;
@@ -1400,6 +1401,60 @@ TEST(aes67_sender, a_packet_port_is_told_each_send_offset_once)
     sender.tick(base + 191, 0);
     sender.tick(base + 239, 0);
     EXPECT_TRUE(transport.send_offsets == std::vector<uint32_t>({6, 48}));
+    EXPECT_EQ(transport.send_offset_steppings, uint32_t{0});  // no step (the default): at once, never stepping
+}
+
+// A port is told its sender's send offset when the sender opens it, before any tick, and a change at the next tick
+// though no packet is due: what asks the port meanwhile reads the sender's, never a guess
+TEST(aes67_sender, a_port_is_told_the_send_offset_when_opened_and_after_a_change_with_nothing_due)
+{
+    LoopTransport transport;
+    PatternSource source{6};
+    Sender sender{STEREO_L24, source.provider(), transport, "Test"};
+    sender.set_send_offset(72);
+    EXPECT_TRUE(sender.configure(GROUP));
+    EXPECT_TRUE(transport.send_offsets == std::vector<uint32_t>({72}));
+    sender.set_send_offset(144);
+    sender.tick(100, 0);  // [0, 48) is due at 191
+    EXPECT_TRUE(transport.queue.empty() && transport.send_offsets == std::vector<uint32_t>({72, 144}));
+}
+
+// With a step, a running sender's packets reach a new send offset a step a tick, each packet sent once; its port is told
+// they are stepping at the first step and the new one only at the tick they settle there; not running, at once
+TEST(aes67_sender, a_stepped_send_offset_is_reached_a_step_a_tick_and_told_once)
+{
+    LoopTransport transport;
+    PatternSource source{6};
+    Sender sender{STEREO_L24, source.provider(), transport, "Test"};
+    sender.set_send_offset_step(6);
+    sender.set_send_offset(48);
+    EXPECT_TRUE(sender.configure(GROUP));
+    uint64_t index = 48'000ULL * 1'000'000;
+    sender.tick(index, 0);
+    EXPECT_EQ(sender.send_offset_now(), uint32_t{48});  // not running yet: at once
+    for (int i = 0; i < 16; ++i) {
+        sender.tick(index += 6, 0);
+    }
+    EXPECT_TRUE(sender.state() == State::running);
+    EXPECT_EQ(transport.send_offset_steppings, uint32_t{0});
+    sender.set_send_offset(72);
+    std::vector<uint32_t> steps;
+    std::vector<size_t> told;
+    for (int i = 0; i < 64; ++i) {
+        sender.tick(index += 6, 0);
+        steps.push_back(sender.send_offset_now());
+        told.push_back(transport.send_offsets.size());
+    }
+    EXPECT_TRUE(std::ranges::equal(std::span{steps}.first(5), std::array<uint32_t, 5>{54, 60, 66, 72, 72}));
+    EXPECT_TRUE(std::ranges::equal(std::span{told}.first(5), std::array<size_t, 5>{1, 1, 1, 2, 2}));  // 72 once settled
+    EXPECT_TRUE(transport.send_offsets == std::vector<uint32_t>({48, 72}) && transport.send_offset_steppings == 1);
+    bool consecutive = transport.queue.size() > 8;
+    for (size_t k = 1; k < transport.queue.size(); ++k) {
+        auto const a = padl::rtp::parse_rtp(transport.queue[k - 1].bytes);
+        auto const b = padl::rtp::parse_rtp(transport.queue[k].bytes);
+        consecutive = consecutive && a && b && b->header.timestamp.get() - a->header.timestamp.get() == 48;
+    }
+    EXPECT_TRUE(consecutive);
 }
 
 TEST_MAIN(padl_aes67, aes67_sender_test)

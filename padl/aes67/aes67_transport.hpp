@@ -279,9 +279,14 @@ class SendPort
     /// What a packet port has sent from frames gathered elsewhere (gather_from()): the run it is of and the frames it
     /// found missing (SendProgress::lost); ssrc 0 (the default) when none. The ticking thread; a plain read.
     [[nodiscard]] virtual auto progress() const noexcept -> SendProgress { return {}; }
-    /// The sender's send offset (Sender::set_send_offset()), told at its first tick and at each change: a packet is due
-    /// once its last frame is `frames` behind now. The ticking thread, which never waits for it. Default: nothing.
+    /// Its sender's packets are now due once their last frame is `frames` behind now, and stay there: told when the
+    /// sender opens the port (the thread that configures it), then on the ticking thread at each tick its packets settle
+    /// at a new one (Sender::set_send_offset_step()), never at a step on the way. Never waits. Default: nothing.
     virtual void set_send_offset(uint32_t const frames) noexcept { (void)frames; }
+    /// Its sender's packets have left the send offset last told and are stepping toward another, told by
+    /// set_send_offset() once they settle: their departures meanwhile follow neither. The ticking thread, once per
+    /// stepping. Never waits. Default: nothing.
+    virtual void notify_send_offset_stepping() noexcept {}
     /// Whether the packets it sends now are those rendered for it, not gathered elsewhere (false while it gathers): a
     /// data plane that stops feeding a routed sender feeds it again while it does. The ticking thread. Default: true.
     [[nodiscard]] virtual auto sends_rendered() const noexcept -> bool { return true; }
