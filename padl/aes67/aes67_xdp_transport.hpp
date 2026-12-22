@@ -198,6 +198,8 @@ class XdpTransport final : public Transport
         [[nodiscard]] auto order() const noexcept -> statusbar::net::LaunchOrder const& { return stamper_.order(); }
         /// Frames on time at their commit and late at the kick, the largest lateness, the overflow.
         [[nodiscard]] auto kick_check() const noexcept -> statusbar::net::LaunchKickCheck const& { return stamper_.kick_check(); }
+        /// The stamper itself, for its counters (frames with no clock reading among them).
+        [[nodiscard]] auto stamper() const noexcept -> statusbar::net::LaunchStamper const& { return stamper_; }
         /// Frames whose time lay past the window's horizon: sent untimed (net::LaunchWindow::send_untimed) or dropped.
         [[nodiscard]] auto out_of_window() const noexcept -> uint64_t { return stamper_.out_of_window(); }
         /// Frames the window refused, dropped: past its horizon without send_untimed (out_of_window()), or with no
