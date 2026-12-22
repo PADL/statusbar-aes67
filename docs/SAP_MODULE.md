@@ -68,6 +68,10 @@ auto watch(unsigned int interface_index) -> StatusValue<std::unique_ptr<sap::Sap
   RFC 2974 reserves for "no hash".
 - `SapAnnouncer::open()` binds its socket to the origin, so its packets leave from the
   address their origin field names, which listeners require.
+- Each announcement and deletion is sent with its session's TTL (RFC 2974 Section 3): its
+  group's `sdp::Connection::effective_ttl()`, the one given or that of the group's scope, or
+  `open()`'s `ttl` (32 by default) for a session without a group. One socket sends every
+  session, so `send()` sets `IP_MULTICAST_TTL` before each packet.
 - `withdraw()` sends the deletion at once, not at the next tick, so a caller shutting
   down may withdraw and close straight away. A deletion carries only the o= line. The
   announcer writes into a buffer of `MAX_SAP_PACKET` octets, so `announce()` refuses a

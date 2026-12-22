@@ -29,6 +29,13 @@ auto hash_for(std::string_view const sdp, uint16_t const previous = 0) noexcept 
     return value == 0 ? uint16_t{1} : value;
 }
 
+/// The TTL `session` is announced with (RFC 2974 Section 3): its group's, else `fallback`.
+auto announcement_ttl(sdp::Session const& session, uint8_t const fallback) noexcept -> uint8_t
+{
+    auto const connection = session.media.empty() ? session.connection : session.effective_connection(session.media.front());
+    return connection && connection->address.is_multicast() ? connection->effective_ttl() : fallback;
+}
+
 /// Binds `fd` to `origin`, so packets leave from the address their origin field names (RFC 2974 Section 6), and
 /// connects it to `destination`:`port`, so send() needs no address.
 [[nodiscard]] auto connect_from(
@@ -67,12 +74,15 @@ auto SapAnnouncer::open(
     if (auto connected = connect_from(fd->get(), origin, destination, port); !connected) {
         return statusbar::failure(connected.error());
     }
-    return std::make_unique<SapAnnouncer>(std::move(*fd), origin);
+    return std::make_unique<SapAnnouncer>(std::move(*fd), origin, destination.is_multicast(), ttl);
 }
 
-SapAnnouncer::SapAnnouncer(statusbar::net::FileDescriptor fd, statusbar::ip::IPv4Address const& origin) noexcept
+SapAnnouncer::SapAnnouncer(
+    statusbar::net::FileDescriptor fd, statusbar::ip::IPv4Address const& origin, bool const multicast, uint8_t const ttl) noexcept
     : fd_{std::move(fd)}
     , origin_{origin}
+    , multicast_{multicast}
+    , ttl_{ttl}
 {}
 
 auto SapAnnouncer::announce(std::string const& key, sdp::Session const& session) -> statusbar::Status
@@ -81,11 +91,11 @@ auto SapAnnouncer::announce(std::string const& key, sdp::Session const& session)
     if (sap_packet_length(text) > MAX_SAP_PACKET) {
         return statusbar::failure(std::errc::message_size);
     }
-    store(key, std::move(text));
+    store(key, std::move(text), announcement_ttl(session, ttl_));
     return statusbar::success();
 }
 
-void SapAnnouncer::store(std::string const& key, std::string text)
+void SapAnnouncer::store(std::string const& key, std::string text, uint8_t const ttl)
 {
     auto const it = std::ranges::find(entries_, key, &Entry::key);
     if (it != entries_.end()) {
@@ -93,11 +103,12 @@ void SapAnnouncer::store(std::string const& key, std::string text)
             return;
         }
         it->sdp = std::move(text);  // RFC 2974 Section 5: re-announced under a new hash, no deletion
+        it->ttl = ttl;
         it->hash = hash_for(it->sdp, it->hash);
         it->due = true;
         return;
     }
-    Entry entry{.key = key, .sdp = std::move(text)};
+    Entry entry{.key = key, .sdp = std::move(text), .ttl = ttl};
     entry.hash = hash_for(entry.sdp);
     entries_.push_back(std::move(entry));
 }
@@ -150,7 +161,10 @@ auto SapAnnouncer::send(bool const deletion, Entry const& entry) -> statusbar::S
     if (!length) {
         return statusbar::forward_failure(length);
     }
-    if (::send(fd_.get(), packet_.data(), *length, MSG_DONTWAIT) < 0) {
+    // one socket announces every session, so its TTL is set for each
+    int const ttl = entry.ttl;
+    if (::setsockopt(fd_.get(), IPPROTO_IP, multicast_ ? IP_MULTICAST_TTL : IP_TTL, &ttl, sizeof(ttl)) != 0 ||
+        ::send(fd_.get(), packet_.data(), *length, MSG_DONTWAIT) < 0) {
         return statusbar::failure(statusbar::net::errno_code());
     }
     return statusbar::success();

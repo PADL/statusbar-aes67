@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstring>
 #include <format>
 #include <optional>
 #include <span>
@@ -19,6 +20,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <arpa/inet.h>
@@ -86,6 +88,31 @@ class Listener
             socklen_t length = sizeof(from);
             if (::recvfrom(fd_.get(), buffer.data(), buffer.size(), MSG_DONTWAIT, net::sockaddr_cast(from), &length) > 0) {
                 return IPv4Address{ntohl(from.sin_addr.s_addr)};
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+        return std::nullopt;
+    }
+
+    /// The IP TTL of the next datagram.
+    auto next_ttl() -> std::optional<int>
+    {
+        int const on = 1;
+        (void)::setsockopt(fd_.get(), IPPROTO_IP, IP_RECVTTL, &on, sizeof(on));
+        for (int tries = 0; tries < 100; ++tries) {
+            std::array<uint8_t, 2048> buffer{};
+            std::array<uint8_t, CMSG_SPACE(sizeof(int))> control{};
+            iovec iov{.iov_base = buffer.data(), .iov_len = buffer.size()};
+            msghdr message{.msg_iov = &iov, .msg_iovlen = 1, .msg_control = control.data(), .msg_controllen = control.size()};
+            if (::recvmsg(fd_.get(), &message, MSG_DONTWAIT) > 0) {
+                for (auto* c = CMSG_FIRSTHDR(&message); c != nullptr; c = CMSG_NXTHDR(&message, c)) {
+                    if (c->cmsg_level == IPPROTO_IP && c->cmsg_type == IP_TTL) {
+                        int ttl = 0;
+                        std::memcpy(&ttl, CMSG_DATA(c), sizeof(ttl));
+                        return ttl;
+                    }
+                }
+                return std::nullopt;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds{1});
         }
@@ -256,6 +283,34 @@ TEST(sap, announces_on_schedule_and_deletes_on_withdraw)
     sap.tick(t0 + (3 * SapAnnouncer::INTERVAL_NS));
     EXPECT_TRUE(listener.quiet());
     EXPECT_FALSE(sap.finished());
+}
+
+// RFC 2974 Section 3: each announcement and deletion goes with its session's TTL, given or by its group's scope; a
+// session without a group with the announcer's.
+TEST(sap, each_session_is_announced_with_its_own_ttl)
+{
+    Listener listener{49874};
+    auto announcer = SapAnnouncer::open(0, IPv4Address{127, 0, 0, 1}, IPv4Address{127, 0, 0, 1}, 49874, 64);
+    EXPECT_TRUE(announcer.has_value());
+    auto& sap = **announcer;
+    auto local = session("local");
+    local.connection = padl::sdp::Connection{.address = IPv4Address{224, 0, 0, 107}};
+    auto given = session("given");
+    given.connection->ttl = 16;
+    auto unicast = session("unicast");
+    unicast.connection = padl::sdp::Connection{.address = IPv4Address{10, 0, 0, 9}};
+    int64_t now = 1'000'000'000;
+    for (auto const& [s, ttl] :
+         {std::pair{local, 1}, std::pair{session("routed"), 32}, std::pair{given, 16}, std::pair{unicast, 64}}) {
+        EXPECT_TRUE(sap.announce("out", s).has_value());
+        sap.tick(++now);
+        EXPECT_TRUE(listener.next_ttl() == std::optional<int>{ttl});
+    }
+    EXPECT_TRUE(sap.announce("out", local).has_value());
+    sap.tick(++now);
+    EXPECT_TRUE(listener.next_ttl() == std::optional<int>{1});
+    EXPECT_TRUE(sap.withdraw("out").has_value());
+    EXPECT_TRUE(listener.next_ttl() == std::optional<int>{1});  // its deletion too
 }
 
 TEST(sap, withdraw_all_sends_every_deletion_at_once)
