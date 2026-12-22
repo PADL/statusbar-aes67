@@ -143,8 +143,10 @@ auto ptp_offset(std::string_view text) -> std::optional<uint32_t>
   that is not one token as `0.0.0.0`. These `o=` fields are otherwise written as read, so a
   re-served SDP keeps its origin tuple byte for byte; only extension attribute names are held to
   RFC 8866's token. A unicast connection's TTL is dropped and a
-  multicast one always gets one (`DEFAULT_MULTICAST_TTL` when 0), as RFC 8866 Section 5.7
-  requires.
+  multicast one always gets one, as RFC 8866 Section 5.7 requires: when 0,
+  `Connection::default_ttl_for_group()`, `LINK_LOCAL_MULTICAST_TTL` (1) in 224.0.0.0/24, which is
+  never forwarded (RFC 5771 Section 4), else `DEFAULT_MULTICAST_TTL` (32). `Sender` and
+  `Receiver` send to a session's group with the same (`Connection::effective_ttl()`).
 - `a=rtcp:<port>[ IN IP4 <address>]` (RFC 3605) is read at media level into
   `Media::rtcp` and written when set; a sender leaves it unset, since the default (the
   media's address, port + 1) needs no line and IPMX writes none. A port of 0 or another

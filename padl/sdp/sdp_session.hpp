@@ -70,11 +70,26 @@ enum class Encoding : uint8_t
 /// `c=IN IP4 <address>[/<ttl>]`
 struct Connection
 {
-    /// Written for a multicast address whose TTL is 0 (RFC 8866 requires one).
+    /// The TTL of a group given none (RFC 8866 requires one), outside 224.0.0.0/24.
     static constexpr uint8_t DEFAULT_MULTICAST_TTL = 32;
+    /// The TTL of a group in the local network control block, 224.0.0.0/24, never forwarded (RFC 5771 Section 4).
+    static constexpr uint8_t LINK_LOCAL_MULTICAST_TTL = 1;
 
     statusbar::ip::IPv4Address address;
     uint8_t ttl{0};  ///< multicast TTL; 0 when absent (unicast, or a sender that left it out)
+
+    /// The TTL for `group` given none: LINK_LOCAL_MULTICAST_TTL in 224.0.0.0/24, else DEFAULT_MULTICAST_TTL.
+    [[nodiscard]] static constexpr auto default_ttl_for_group(statusbar::ip::IPv4Address const group) noexcept -> uint8_t
+    {
+        bool const link_local = group.octet(0) == 224 && group.octet(1) == 0 && group.octet(2) == 0;
+        return link_local ? LINK_LOCAL_MULTICAST_TTL : DEFAULT_MULTICAST_TTL;
+    }
+
+    /// `ttl`, or default_ttl_for_group(address) where it is 0.
+    [[nodiscard]] constexpr auto effective_ttl() const noexcept -> uint8_t
+    {
+        return ttl != 0 ? ttl : default_ttl_for_group(address);
+    }
 
     auto operator==(Connection const&) const noexcept -> bool = default;
 };

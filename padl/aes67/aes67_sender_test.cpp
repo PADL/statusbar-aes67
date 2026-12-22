@@ -1164,6 +1164,24 @@ TEST(aes67_sender, a_frame_ports_error_is_reported_as_the_transports_send_error_
     EXPECT_TRUE(packet.state() == State::running && !packet.error() && packets.queue.size() == 1);
 }
 
+// A session's group given no TTL is sent to with its scope's (RFC 5771 Section 4): 1 in 224.0.0.0/24, else 32.
+TEST(aes67_sender, a_group_given_no_ttl_is_sent_to_with_its_scopes)
+{
+    LoopTransport transport;
+    PatternSource source{6};
+    Sender sender{STEREO_L24, source.provider(), transport, "Test"};
+    auto session = stream_session({.address = IPv4Address{224, 0, 0, 107}, .port = 5004});
+    session.connection->ttl = 0;
+    EXPECT_TRUE(sender.configure(session).has_value());
+    EXPECT_EQ(transport.send_plans.back().ttl, uint8_t{1});
+    session.connection = padl::sdp::Connection{.address = IPv4Address{239, 69, 1, 2}};
+    EXPECT_TRUE(sender.configure(session).has_value());
+    EXPECT_EQ(transport.send_plans.back().ttl, uint8_t{32});
+    session.connection = padl::sdp::Connection{.address = IPv4Address{224, 0, 0, 107}, .ttl = 16};  // one given wins
+    EXPECT_TRUE(sender.configure(session).has_value());
+    EXPECT_EQ(transport.send_plans.back().ttl, uint8_t{16});
+}
+
 // The plan a transport is asked to open: the destination, its marking and tag, the format, payload type and grid.
 TEST(aes67_sender, a_send_plan_carries_the_destination_format_and_grid)
 {

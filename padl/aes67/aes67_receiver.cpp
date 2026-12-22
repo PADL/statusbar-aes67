@@ -195,7 +195,7 @@ auto Receiver::rtcp_options_for(
     RtcpOptions options{
         .destination = endpoint,
         .local = {},
-        .ttl = connection.ttl != 0 ? connection.ttl : sdp::Connection::DEFAULT_MULTICAST_TTL,
+        .ttl = connection.effective_ttl(),
     };
     if (media.rtcp && media.rtcp->address && !endpoint.address.is_multicast()) {
         // RFC 3605: the address is where reports go; they arrive here at the same port.

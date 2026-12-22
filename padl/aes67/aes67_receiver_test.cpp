@@ -701,6 +701,21 @@ TEST(aes67_receiver, polls_a_queuing_port_only_when_a_packet_can_be_due)
     EXPECT_EQ(transport.receives - xdp_before, size_t{8});
 }
 
+// A group given no TTL has its reports sent with its scope's (RFC 5771 Section 4): 1 in 224.0.0.0/24, else 32.
+TEST(aes67_receiver, a_group_given_no_ttl_reports_with_its_scopes)
+{
+    LoopTransport transport;
+    Receiver receiver{STEREO_L24, {}, transport};
+    auto local = stream_session({.address = IPv4Address{224, 0, 0, 107}, .port = 5010});
+    local.connection->ttl = 0;
+    EXPECT_TRUE(receiver.configure(local).has_value());
+    EXPECT_EQ(receiver.rtcp_options()->ttl, uint8_t{1});
+    auto routed = stream_session({.address = IPv4Address{239, 69, 1, 9}, .port = 5010});
+    routed.connection->ttl = 0;
+    EXPECT_TRUE(receiver.configure(routed).has_value());
+    EXPECT_EQ(receiver.rtcp_options()->ttl, uint8_t{32});
+}
+
 // The c= rule: a group and this host's address are received where they name; an offer (c= the origin, AES67-2023
 // Clause 8.5.2) here, from that sender alone, its reports going back to it.
 TEST(aes67_receiver, an_offer_is_received_here_from_its_sender_alone)

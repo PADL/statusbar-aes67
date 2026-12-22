@@ -77,7 +77,7 @@ auto Sender::configure(sdp::Session const& session) -> statusbar::Status
         .address = connection->address,
         .port = media->port,
         .payload_type = media->payload_type,
-        .ttl = connection->ttl != 0 ? connection->ttl : sdp::Connection::DEFAULT_MULTICAST_TTL,
+        .ttl = connection->effective_ttl(),
     });
 }
 

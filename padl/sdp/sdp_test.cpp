@@ -232,6 +232,25 @@ TEST(sdp, writes_a_sender_description)
                     "a=mediaclk:direct=0\r\n"});
 }
 
+// RFC 5771 Section 4: a group in 224.0.0.0/24 is never forwarded, so given no TTL it is written with 1, any other with 32.
+TEST(sdp, a_group_given_no_ttl_is_written_with_its_scopes)
+{
+    EXPECT_EQ(Connection::default_ttl_for_group(ip::IPv4Address{224, 0, 0, 107}), uint8_t{1});
+    EXPECT_EQ(Connection::default_ttl_for_group(ip::IPv4Address{224, 0, 1, 129}), uint8_t{32});
+    EXPECT_EQ(Connection::default_ttl_for_group(ip::IPv4Address{239, 69, 1, 2}), uint8_t{32});
+    EXPECT_EQ((Connection{.address = ip::IPv4Address{224, 0, 0, 107}, .ttl = 16}.effective_ttl()), uint8_t{16});
+
+    Session session;
+    session.origin_address = "10.1.2.3";
+    session.connection = Connection{.address = ip::IPv4Address{224, 0, 0, 107}};
+    session.media.push_back(Media{.port = 5004, .payload_type = 96, .channels = 2});
+    EXPECT_TRUE(to_string(session).find("c=IN IP4 224.0.0.107/1\r\n") != std::string::npos);
+    session.connection->ttl = 16;  // one given wins
+    EXPECT_TRUE(to_string(session).find("c=IN IP4 224.0.0.107/16\r\n") != std::string::npos);
+    session.connection = Connection{.address = ip::IPv4Address{239, 69, 1, 2}};
+    EXPECT_TRUE(to_string(session).find("c=IN IP4 239.69.1.2/32\r\n") != std::string::npos);
+}
+
 TEST(sdp, keeps_the_ptp_clock_among_others)
 {
     std::string text{DANTE};
