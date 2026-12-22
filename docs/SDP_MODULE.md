@@ -125,12 +125,15 @@ auto ptp_offset(std::string_view text) -> std::optional<uint32_t>
   beside `ts-refclk` and some receivers look for it, so writers set both. Other clock
   kinds in it, and domains past 127, are not kept; a later line at the same level replaces
   an earlier one. Nothing here reconciles it with `ts-refclk`'s domain: that is the caller's.
+- A media with a `clock-domain` is written with RAVENNA's `a=sync-time:<offset>` (Operating Principles Draft 1.0
+  Section 3.3.3.2), the offset `mediaclk:direct` gives and only with one, and `a=framecount:<frames per packet>`.
+  `parse()` reads neither.
 - `parse()` reads at most `Session::MAX_MEDIA` (16) audio media sections and fails
   `too_many_media` past them, so a description from the network stays small; sections it
   skips (video, other protocols) are not counted.
 - `Session::attributes` are written after the session's own attributes, in order, before the
   first `m=`; one whose name is not an RFC 8866 Section 9 token, or is one of
-  `RESERVED_ATTRIBUTES` (what the module writes or reads, and `framecount`, `mid`, `group`,
+  `RESERVED_ATTRIBUTES` (what the module writes or reads, and `framecount`, `sync-time`, `mid`, `group`,
   `ssrc`; any case), is left out, so an extension never overrides the session's own; a value is
   written as a byte-string (NUL dropped, CR and LF as spaces). `parse()` still
   ignores every attribute it does not know and leaves `attributes` empty, so a session read

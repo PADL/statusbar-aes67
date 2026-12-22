@@ -160,6 +160,19 @@ void write_clock_attributes(std::string& text, Level const& level)
     }
 }
 
+/// RAVENNA's attributes for a media in a clock domain: the timestamp at the clock's epoch, which `mediaclk:direct` gives
+/// too (RAVENNA Operating Principles Draft 1.0 Section 3.3.3.2), and the frames in a packet.
+void write_ravenna_attributes(std::string& text, Media const& media)
+{
+    if (!media.clock_domain) {
+        return;
+    }
+    if (media.media_clock && media.media_clock->direct_offset) {
+        text += std::format("a=sync-time:{}\r\n", *media.media_clock->direct_offset);
+    }
+    text += std::format("a=framecount:{}\r\n", media.frames_per_packet());
+}
+
 /// The `m=` line: the preferred payload type, then the alternatives.
 void write_media_line(std::string& text, Media const& media)
 {
@@ -216,6 +229,7 @@ void write_media(std::string& text, Media const& media)
     write_direction(text, media.direction);
     write_formats(text, media);
     write_clock_attributes(text, media);
+    write_ravenna_attributes(text, media);
     if (media.rtcp) {
         write_rtcp(text, *media.rtcp);
     }
@@ -347,6 +361,7 @@ auto duplicated_session(Session const& primary, Session const& secondary) -> Ses
         .origin_address = primary.origin_address,
         .name = primary.name,
         .information = primary.information,
+        .clock_domain = primary.clock_domain,
         .attributes = primary.attributes,
         .media = {standalone_media(primary, PRIMARY_TAG), standalone_media(secondary, SECONDARY_TAG)},
     };
