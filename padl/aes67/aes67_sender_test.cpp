@@ -212,6 +212,9 @@ TEST(aes67_sender, writes_sdp_that_parses_back)
     EXPECT_TRUE(text.find("a=mediaclk:direct=0\r\n") != std::string::npos);
     EXPECT_TRUE(text.find("a=clock-domain:PTPv2 0\r\n") != std::string::npos);
     EXPECT_TRUE(parsed->effective_clock_domain(media) == uint8_t{0});
+    // RAVENNA's: the domain at session level too, and the timestamp at its epoch.
+    EXPECT_TRUE(parsed->clock_domain == uint8_t{0});
+    EXPECT_TRUE(text.find("a=sync-time:0\r\na=framecount:48\r\n") != std::string::npos);
 
     // Reconfiguring bumps the version and keeps the session id.
     EXPECT_TRUE(sender.configure(Destination{.address = IPv4Address{239, 69, 1, 3}, .port = 5004}));
@@ -233,6 +236,7 @@ TEST(aes67_sender, writes_sdp_that_parses_back)
     EXPECT_EQ(sender.session()->session_version, again->session_version + 2);
     EXPECT_TRUE(padl::sdp::to_string(*sender.session()).find("ts-refclk") == std::string::npos);
     EXPECT_TRUE(padl::sdp::to_string(*sender.session()).find("clock-domain") == std::string::npos);
+    EXPECT_TRUE(padl::sdp::to_string(*sender.session()).find("sync-time") == std::string::npos);
 
     // A new name is a new s=, one version on, the same session id; the same name changes nothing.
     sender.set_name("Bridge : Test");
@@ -823,6 +827,7 @@ TEST(aes67_sender, a_foreign_domain_output_announces_mediaclk_sender)
     std::string const text = padl::sdp::to_string(session);
     EXPECT_TRUE(text.find("a=mediaclk:sender\r\n") != std::string::npos);
     EXPECT_TRUE(text.find("direct") == std::string::npos);
+    EXPECT_TRUE(text.find("sync-time") == std::string::npos);
     // The reference the sender reports are in stays the grandmaster (RFC 7273 Section 4.8).
     EXPECT_TRUE(text.find("a=ts-refclk:ptp=IEEE1588-2008:00-1D-C1-FF-FE-12-34-56:0\r\n") != std::string::npos);
     EXPECT_TRUE(text.find("a=clock-domain:PTPv2 0\r\n") != std::string::npos);

@@ -78,7 +78,8 @@ How the `aes67` module's `Sender` frames, times and describes a stream; the modu
   every tick and at `pause()`, and returns to ready when it clears.
 - `session()` gives origin the transport's interface address, the group with its TTL, the
   encoding, channels, rate and ptime, `ts-refclk:ptp=IEEE1588-2008:<EUI-64>:<domain>` and
-  `clock-domain:PTPv2 <domain>` from `set_grandmaster()` (none set: `ts-refclk:localmac=` with
+  `clock-domain:PTPv2 <domain>` from `set_grandmaster()`, the latter at session level too, where RAVENNA
+  defines it (none set: `ts-refclk:localmac=` with
   `Transport::local_mac()`, the sender's own clock, VSF TR-10-1 Section 10.4; `references()`), `mediaclk:direct=0`, a source
   filter naming this host for a multicast group, and `a=recvonly`, as AES67's examples and
   Dante write it. A `Grandmaster` whose `version` is `ieee802_1as` is written

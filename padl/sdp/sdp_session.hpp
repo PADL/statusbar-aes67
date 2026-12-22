@@ -326,25 +326,10 @@ struct Media
 /// The attribute names this module writes or parse() reads, and those AES67, RAVENNA and ST 2022-7 senders give beside
 /// them (framecount, mid, group, ssrc): an Attribute with one of these names, in any case, is not written, so an
 /// extension never overrides the session's own attributes.
-inline constexpr std::array<std::string_view, 18> RESERVED_ATTRIBUTES{
-    "sendrecv",
-    "sendonly",
-    "recvonly",
-    "inactive",
-    "ts-refclk",
-    "mediaclk",
-    "clock-domain",
-    "source-filter",
-    "rtpmap",
-    "rtcp",
-    "rtcp-mux",
-    "ptime",
-    "maxptime",
-    "fmtp",
-    "framecount",
-    "mid",
-    "group",
-    "ssrc",
+inline constexpr std::array<std::string_view, 19> RESERVED_ATTRIBUTES{
+    "sendrecv",  "sendonly",      "recvonly", "inactive", "ts-refclk", "mediaclk", "clock-domain",
+    "sync-time", "source-filter", "rtpmap",   "rtcp",     "rtcp-mux",  "ptime",    "maxptime",
+    "fmtp",      "framecount",    "mid",      "group",    "ssrc",
 };
 
 /// Whether `name` is one of RESERVED_ATTRIBUTES, compared without regard to case.

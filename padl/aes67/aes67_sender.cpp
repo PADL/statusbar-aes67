@@ -678,6 +678,7 @@ auto Sender::session() const -> std::optional<sdp::Session>
         .origin_address = statusbar::ip::to_string(origin),
         .name = name_.empty() ? std::string{"-"} : name_,
         .connection = sdp::Connection{.address = destination_.address, .ttl = multicast ? destination_.ttl : uint8_t{0}},
+        .clock_domain = clock_domain(),
         .attributes = attributes_,
         .media = {media_description(origin, multicast)},
     };

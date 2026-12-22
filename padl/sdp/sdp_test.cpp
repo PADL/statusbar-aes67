@@ -492,6 +492,7 @@ TEST(sdp, carries_the_ravenna_clock_domain)
     EXPECT_EQ(session->effective_clock_domain(m), std::optional<uint8_t>{3});
     auto const written = to_string(*session);
     EXPECT_TRUE(written.find("a=mediaclk:direct=1266592257\r\na=clock-domain:PTPv2 3\r\n") != std::string::npos);
+    EXPECT_TRUE(written.find("a=sync-time:1266592257\r\na=framecount:6\r\n") != std::string::npos);
     EXPECT_TRUE(parse(written) == session);
 
     // Session level, read before the first m=, applies to every media.
@@ -1108,6 +1109,8 @@ constexpr std::string_view DUPLICATED = "v=0\r\n"
                                         "a=mediaclk:direct=0\r\n"
                                         "a=clock-domain:PTPv2 0\r\n"
                                         "a=source-filter: incl IN IP4 239.10.0.1 10.0.0.9\r\n"
+                                        "a=sync-time:0\r\n"
+                                        "a=framecount:48\r\n"
                                         "a=mid:primary\r\n"
                                         "m=audio 5004 RTP/AVP 98\r\n"
                                         "c=IN IP4 239.20.0.1/32\r\n"
@@ -1118,6 +1121,8 @@ constexpr std::string_view DUPLICATED = "v=0\r\n"
                                         "a=mediaclk:direct=0\r\n"
                                         "a=clock-domain:PTPv2 0\r\n"
                                         "a=source-filter: incl IN IP4 239.20.0.1 10.1.0.9\r\n"
+                                        "a=sync-time:0\r\n"
+                                        "a=framecount:48\r\n"
                                         "a=mid:secondary\r\n";
 
 }  // namespace
