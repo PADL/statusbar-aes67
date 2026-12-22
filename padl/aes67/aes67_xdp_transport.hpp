@@ -200,7 +200,8 @@ class XdpTransport final : public Transport
         [[nodiscard]] auto kick_check() const noexcept -> statusbar::net::LaunchKickCheck const& { return stamper_.kick_check(); }
         /// Frames whose time lay past the window's horizon: sent untimed (net::LaunchWindow::send_untimed) or dropped.
         [[nodiscard]] auto out_of_window() const noexcept -> uint64_t { return stamper_.out_of_window(); }
-        /// Frames dropped as outside the window (out_of_window() without send_untimed).
+        /// Frames the window refused, dropped: past its horizon without send_untimed (out_of_window()), or with no
+        /// clock reading under net::LaunchWindow::restart_unclocked (net::LaunchStamper::refused_unclocked()).
         [[nodiscard]] auto refused() const noexcept -> uint64_t { return refused_.load(std::memory_order_relaxed); }
         /// Frames dropped while the link was down.
         [[nodiscard]] auto withheld() const noexcept -> uint64_t { return withheld_.load(std::memory_order_relaxed); }
