@@ -1280,12 +1280,13 @@ TEST(sdp_duplication, legs_naming_different_grandmasters_alone_are_unrelated)
 TEST(sdp_duplication, a_leg_naming_no_grandmaster_alone_is_left_to_its_network)
 {
     auto const red = PtpReference::naming(*ieee::eui64_from_string("00-1d-c1-ff-fe-10-6c-16"), 0);
+    auto const blue = PtpReference::naming(ieee::eui64_from_string("00-1d-c1-ff-fe-20-6c-16").value_or(ieee::Eui64{}), 0);
     std::array const reds{red};
+    std::array const blues{blue};
     std::array const traceable{PtpReference{.traceable = true}};
     std::array const mixed{red, PtpReference{.traceable = true}};
-    EXPECT_FALSE(names_grandmasters_alone({}));
-    EXPECT_FALSE(names_grandmasters_alone(mixed));
-    EXPECT_TRUE(names_grandmasters_alone(reds));
+    EXPECT_TRUE(related_clocks(mixed, blues));  // one traceable reference: not grandmasters alone
+    EXPECT_FALSE(related_clocks(reds, blues));
     EXPECT_TRUE(related_clocks(reds, traceable));
     EXPECT_TRUE(related_clocks({}, reds));
 }
