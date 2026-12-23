@@ -376,6 +376,33 @@ TEST(aes67_xdp, a_launch_time_past_the_horizon_goes_untimed_or_is_dropped)
     }
 }
 
+// On a NIC whose queue needs every frame timed (igc), a frame whose launch clock gives no reading (a step of unknown
+// size) is refused; given the NIC's PHC it goes the untimed lead past it instead, counted untimed, and the next frame
+// with a reading is timed by its departure again.
+TEST(aes67_xdp, a_frame_with_no_reading_goes_the_untimed_lead_past_the_nic_s_phc)
+{
+    constexpr uint64_t LEAD = 125'000;
+    constexpr uint64_t PHC = TICK + 100'000;  // the NIC's PHC 100 us off the launch clock after the step
+    KickRecorder socket;
+    XdpTransport::LaunchClock launch;
+    EXPECT_FALSE(launch.reads_nic_phc());  // the default window: the PHC would not be used, so it is not read
+    launch.set_window({.send_untimed = true, .untimed_lead_ns = LEAD, .restart_unclocked = true});
+    EXPECT_FALSE(launch.reads_nic_phc());  // ice: sent at once
+    launch.set_window({.untimed_lead_ns = LEAD, .restart_unclocked = true});
+    EXPECT_TRUE(launch.reads_nic_phc());
+    launch.set_lead_ns(LEAD);
+    EXPECT_TRUE(launch.commit(socket, 1, 60, TICK, TICK));
+    EXPECT_FALSE(launch.commit(socket, 2, 60, TICK + LEAD, 0));  // no reading, no PHC: refused
+    EXPECT_TRUE(launch.commit(socket, 3, 60, TICK + LEAD, 0, PHC));
+    EXPECT_TRUE(launch.commit(socket, 4, 60, TICK + (2 * LEAD), TICK + (2 * LEAD), PHC));  // a reading again: PHC unread
+    EXPECT_TRUE(socket.times == (std::vector<int64_t>{TICK + LEAD, PHC + LEAD, TICK + (3 * LEAD)}));
+    EXPECT_TRUE(socket.committed == (std::vector<uint64_t>{1, 3, 4}));
+    EXPECT_EQ(launch.refused(), uint64_t{1});
+    EXPECT_EQ(launch.stamper().refused_unclocked(), uint64_t{1});
+    EXPECT_EQ(launch.stamper().untimed_unclocked(), uint64_t{1});
+    EXPECT_EQ(launch.stamper().unclocked_runs(), uint64_t{1});
+}
+
 // A frame inside the horizon keeps its time; without a horizon (igc) no time is refused, however far ahead.
 TEST(aes67_xdp, a_launch_time_inside_the_horizon_or_with_none_is_kept)
 {
