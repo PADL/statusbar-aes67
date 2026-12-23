@@ -849,6 +849,13 @@ std::array<Parser::AttributeHandler, 12> const Parser::ATTRIBUTES{{
     {.name = "group", .media_only = false, .parse = &Parser::group_attribute},
 }};
 
+/// Whether `references` name grandmasters alone: at least one, and none `traceable` (RFC 7273 Section 4.8).
+[[nodiscard]] auto names_grandmasters_alone(std::span<PtpReference const> const references) noexcept -> bool
+{
+    auto const named = [](PtpReference const& r) { return r.grandmaster.has_value() && !r.traceable; };
+    return !references.empty() && std::ranges::all_of(references, named);
+}
+
 }  // namespace
 
 auto PtpReference::same_clock(PtpReference const& other) const noexcept -> bool
@@ -884,12 +891,6 @@ auto leg_session(Session const& session, size_t const media) -> Session
     one.groups = {};
     one.media = {session.media[media]};
     return one;
-}
-
-auto names_grandmasters_alone(std::span<PtpReference const> const references) noexcept -> bool
-{
-    auto const named = [](PtpReference const& r) { return r.grandmaster.has_value() && !r.traceable; };
-    return !references.empty() && std::ranges::all_of(references, named);
 }
 
 auto related_clocks(std::span<PtpReference const> const a, std::span<PtpReference const> const b) noexcept -> bool

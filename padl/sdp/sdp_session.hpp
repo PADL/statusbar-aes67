@@ -465,9 +465,6 @@ struct Session
 /// or sender reads it. `media` must index `session.media`.
 [[nodiscard]] auto leg_session(Session const& session, size_t media) -> Session;
 
-/// Whether `references` name grandmasters alone: at least one, and none `traceable` (RFC 7273 Section 4.8).
-[[nodiscard]] auto names_grandmasters_alone(std::span<PtpReference const> references) noexcept -> bool;
-
 /// Whether two legs' ts-refclk references may name one timeline (SMPTE ST 2110-10 Section 8.2): false only when both
 /// name grandmasters alone and no two name the same clock. A leg naming no PTP clock, or `traceable`, is left to the
 /// receiver's check of its own network's grandmaster.
