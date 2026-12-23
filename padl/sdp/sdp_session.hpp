@@ -461,6 +461,23 @@ struct Session
 /// group's tags, in its order, each the first media with that mid; empty unless two or more name media read.
 [[nodiscard]] auto duplicated_media(Session const& session) -> statusbar::sg14::inplace_vector<size_t, Group::MAX_TAGS>;
 
+/// `session` with media `media` alone and no group: one leg of a duplicated session (RFC 7104), as a single-leg receiver
+/// or sender reads it. `media` must index `session.media`.
+[[nodiscard]] auto leg_session(Session const& session, size_t media) -> Session;
+
+/// Whether `references` name grandmasters alone: at least one, and none `traceable` (RFC 7273 Section 4.8).
+[[nodiscard]] auto names_grandmasters_alone(std::span<PtpReference const> references) noexcept -> bool;
+
+/// Whether two legs' ts-refclk references may name one timeline (SMPTE ST 2110-10 Section 8.2): false only when both
+/// name grandmasters alone and no two name the same clock. A leg naming no PTP clock, or `traceable`, is left to the
+/// receiver's check of its own network's grandmaster.
+[[nodiscard]] auto related_clocks(std::span<PtpReference const> a, std::span<PtpReference const> b) noexcept -> bool;
+
+/// Whether media `a` and `b` of `session` describe one stream (SMPTE ST 2022-7 Clause 6): one format, channel order,
+/// frames per packet (Media::frames_per_packet(): 0.12 and 0.125 ms alike) and media clock. Both must index
+/// `session.media`.
+[[nodiscard]] auto same_stream(Session const& session, size_t a, size_t b) noexcept -> bool;
+
 /// One SMPTE ST 2110-10 Section 8.5 description of `primary` and `secondary`, the first media of each tagged PRIMARY_TAG
 /// and SECONDARY_TAG and grouped DUPLICATION; with only one leg's media, that leg's session. `primary`'s origin and
 /// version: the caller moves the primary's version on a change of either (SDP_MODULE.md, "Grouping").

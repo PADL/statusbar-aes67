@@ -878,6 +878,38 @@ auto duplicated_media(Session const& session) -> statusbar::sg14::inplace_vector
     return found;
 }
 
+auto leg_session(Session const& session, size_t const media) -> Session
+{
+    auto one = session;
+    one.groups = {};
+    one.media = {session.media[media]};
+    return one;
+}
+
+auto names_grandmasters_alone(std::span<PtpReference const> const references) noexcept -> bool
+{
+    auto const named = [](PtpReference const& r) { return r.grandmaster.has_value() && !r.traceable; };
+    return !references.empty() && std::ranges::all_of(references, named);
+}
+
+auto related_clocks(std::span<PtpReference const> const a, std::span<PtpReference const> const b) noexcept -> bool
+{
+    if (!names_grandmasters_alone(a) || !names_grandmasters_alone(b)) {
+        return true;
+    }
+    return std::ranges::any_of(
+        a, [b](PtpReference const& x) { return std::ranges::any_of(b, [&x](PtpReference const& y) { return x.same_clock(y); }); });
+}
+
+auto same_stream(Session const& session, size_t const a, size_t const b) noexcept -> bool
+{
+    auto const& x = session.media[a];
+    auto const& y = session.media[b];
+    bool const timed_alike =
+        x.frames_per_packet() == y.frames_per_packet() && session.effective_media_clock(x) == session.effective_media_clock(y);
+    return x.format() == y.format() && x.channel_order == y.channel_order && timed_alike;
+}
+
 auto channel_order_channels(std::string_view order) noexcept -> std::optional<uint32_t>
 {
     constexpr std::string_view PREFIX = "SMPTE2110.(";

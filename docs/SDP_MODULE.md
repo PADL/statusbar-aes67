@@ -32,7 +32,7 @@ level; the `Session::effective_*()` accessors resolve them (media level wins).
 - `ts_refclk_value()`, `media_clock_value()` — the text after `a=ts-refclk:` and `a=mediaclk:`, as written; the IPMX Info Block carries the same strings. `ts_refclk_reference()` reads one such value back (an Info Block's): a `ptp=` one as `parse()` does, any other naming no clock. `localmac_value()` — `localmac=` with a MAC (RFC 7273 Section 4.8; VSF TR-10-1 Section 10.4), for `ReferenceClocks::other`.
 - `Media::ipmx` — the primary format's fmtp declares `IPMX` (VSF TR-10-1 Section 10.1).
 - `Group`, `Session::groups`, `Media::mid` — RFC 5888 grouping: `a=group:<semantics> <mid>...` at session level, `a=mid:<tag>` per media. `DUPLICATION` (`DUP`, RFC 7104), `PRIMARY_TAG` and `SECONDARY_TAG` name ST 2022-7's two legs.
-- `duplicated_media()` — the media indices of the first DUP group, in its order (two or more, else none); `duplicated_session()` — one DUP session from two single-media sender sessions, each leg's values written at its own level.
+- `duplicated_media()` — the media indices of the first DUP group, in its order (two or more, else none); `duplicated_session()` — one DUP session from two single-media sender sessions, each leg's values written at its own level. `leg_session()` — one leg read alone; `related_clocks()` / `names_grandmasters_alone()` — whether two legs' ts-refclk may name one timeline (ST 2110-10 Section 8.2); `same_stream()` — whether two legs are one stream (ST 2022-7 Clause 6).
 - `channel_order_channels()` — the channels an ST 2110-30 channel order names, or nullopt for another form.
 - `SdpError` — `enum class`, category `padl.sdp`.
 
@@ -164,10 +164,14 @@ auto ptp_offset(std::string_view text) -> std::optional<uint32_t>
   group. The version is the primary's so that it never goes back when a description moves between
   one leg and two (RFC 8866 Section 5.2): the caller moves the primary's version whenever either
   leg changes. `duplicated_media()` names no legs for a group with fewer than two media read.
+- Pair rules: `related_clocks()` refuses only legs that both name grandmasters alone with no clock in common; a
+  leg naming no PTP clock, or `traceable`, passes, and the receiver checks it against its own network's
+  grandmaster. `same_stream()` compares format, channel order, frames per packet (so `0.12` and `0.125` agree) and media clock; it does not compare SSRC, which only
+  the RTP packets carry.
 - `Media::frames_per_packet()` rounds the ptime to whole frames, since a sender may write
   125 µs as `0.12`.
 - Fuzzing: `sdp_parse_fuzzer` (which also checks that DUP legs lie in the session, once each, and
-  that any session written twice as one DUP session reads back as two tagged legs), seeded from `fuzz/seeds/sdp_parse_fuzzer/`. Fuzz from a
+  that any session written twice as one DUP session reads back as two tagged legs, and that each leg read alone is its media and the pair rules are symmetric), seeded from `fuzz/seeds/sdp_parse_fuzzer/`. Fuzz from a
   `-DENABLE_ASAN=ON` build, whose libraries carry ASan too; elsewhere the fuzzers run without
   container-overflow checks (`fuzz/fuzz_asan_options.cpp`), which uninstrumented libraries trip.
 

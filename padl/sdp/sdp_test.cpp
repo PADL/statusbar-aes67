@@ -1096,7 +1096,7 @@ TEST(sdp_attributes, a_session_without_them_is_written_as_before)
 namespace {
 
 /// A sender's description as aes67::Sender writes one: connection at session level, the rest on its media.
-auto leg_session(ip::IPv4Address const& group, ip::IPv4Address const& source, uint64_t const version) -> Session
+auto sender_session(ip::IPv4Address const& group, ip::IPv4Address const& source, uint64_t const version) -> Session
 {
     Session session{.session_id = 77, .session_version = version, .origin_address = "10.0.0.9", .name = "Bridge : out 1"};
     session.connection = Connection{.address = group, .ttl = 32};
@@ -1148,8 +1148,8 @@ constexpr std::string_view DUPLICATED = "v=0\r\n"
 
 TEST(sdp_duplication, two_legs_are_written_as_one_dup_session)
 {
-    auto const primary = leg_session(ip::IPv4Address{239, 10, 0, 1}, ip::IPv4Address{10, 0, 0, 9}, 1);
-    auto const secondary = leg_session(ip::IPv4Address{239, 20, 0, 1}, ip::IPv4Address{10, 1, 0, 9}, 2);
+    auto const primary = sender_session(ip::IPv4Address{239, 10, 0, 1}, ip::IPv4Address{10, 0, 0, 9}, 1);
+    auto const secondary = sender_session(ip::IPv4Address{239, 20, 0, 1}, ip::IPv4Address{10, 1, 0, 9}, 2);
     auto const session = duplicated_session(primary, secondary);
     EXPECT_EQ(to_string(session), std::string{DUPLICATED});
 }
@@ -1170,8 +1170,8 @@ TEST(sdp_duplication, a_dup_session_round_trips)
 // The primary's origin and version, which the caller moves on a change of either leg: monotonic from DUP to one leg and back
 TEST(sdp_duplication, the_version_is_the_primarys_and_one_leg_is_no_group)
 {
-    auto primary = leg_session(ip::IPv4Address{239, 10, 0, 1}, ip::IPv4Address{10, 0, 0, 9}, 10);
-    auto const secondary = leg_session(ip::IPv4Address{239, 20, 0, 1}, ip::IPv4Address{10, 1, 0, 9}, 20);
+    auto primary = sender_session(ip::IPv4Address{239, 10, 0, 1}, ip::IPv4Address{10, 0, 0, 9}, 10);
+    auto const secondary = sender_session(ip::IPv4Address{239, 20, 0, 1}, ip::IPv4Address{10, 1, 0, 9}, 20);
     auto const dup = duplicated_session(primary, secondary);
     EXPECT_EQ(dup.session_version, uint64_t{10});
     ++primary.session_version;  // the secondary went away
@@ -1249,6 +1249,79 @@ TEST(sdp_duplication, groups_beyond_the_capacity_are_ignored_and_bad_tags_never_
     auto const written = to_string(*session);
     EXPECT_TRUE(written.find("a=group:DUP secondary\r\n") != std::string::npos);
     EXPECT_TRUE(written.find("pri mary") == std::string::npos);
+}
+
+TEST(sdp_duplication, a_leg_session_is_one_media_without_the_group)
+{
+    auto const session = parse(DUPLICATED);
+    EXPECT_TRUE(session.has_value() && session->media.size() == 2);
+    if (!session || session->media.size() != 2) {
+        return;
+    }
+    auto const leg = leg_session(*session, 1);
+    EXPECT_TRUE(leg.groups.empty() && leg.media.size() == 1);
+    EXPECT_EQ(leg.media[0], session->media[1]);
+    EXPECT_EQ(leg.session_version, session->session_version);
+    EXPECT_TRUE(duplicated_media(leg).empty());
+}
+
+TEST(sdp_duplication, legs_naming_different_grandmasters_alone_are_unrelated)
+{
+    auto const red = PtpReference::naming(*ieee::eui64_from_string("00-1d-c1-ff-fe-10-6c-16"), 0);
+    auto const blue = PtpReference::naming(*ieee::eui64_from_string("00-1d-c1-ff-fe-20-6c-16"), 0);
+    std::array const reds{red};
+    std::array const blues{blue};
+    std::array const both{blue, red};
+    EXPECT_FALSE(related_clocks(reds, blues));
+    EXPECT_TRUE(related_clocks(reds, both));  // one clock in common
+    EXPECT_TRUE(related_clocks(blues, blues));
+}
+
+TEST(sdp_duplication, a_leg_naming_no_grandmaster_alone_is_left_to_its_network)
+{
+    auto const red = PtpReference::naming(*ieee::eui64_from_string("00-1d-c1-ff-fe-10-6c-16"), 0);
+    std::array const reds{red};
+    std::array const traceable{PtpReference{.traceable = true}};
+    std::array const mixed{red, PtpReference{.traceable = true}};
+    EXPECT_FALSE(names_grandmasters_alone({}));
+    EXPECT_FALSE(names_grandmasters_alone(mixed));
+    EXPECT_TRUE(names_grandmasters_alone(reds));
+    EXPECT_TRUE(related_clocks(reds, traceable));
+    EXPECT_TRUE(related_clocks({}, reds));
+}
+
+TEST(sdp_duplication, legs_of_another_format_packet_time_or_media_clock_are_not_one_stream)
+{
+    auto const parsed = parse(DUPLICATED).value_or(Session{});
+    EXPECT_EQ(parsed.media.size(), size_t{2});
+    if (parsed.media.size() != 2) {
+        return;
+    }
+    auto session = parsed;
+    EXPECT_TRUE(same_stream(session, 0, 1));
+    session.media[1].packet_time_us = 125;
+    EXPECT_FALSE(same_stream(session, 0, 1));
+    session = parsed;
+    session.media[1].channels = 8;
+    EXPECT_FALSE(same_stream(session, 0, 1));
+    session = parsed;
+    session.media[1].media_clock = MediaClock::direct(9);
+    EXPECT_FALSE(same_stream(session, 0, 1));
+    session = parsed;
+    session.media[1].channel_order = "SMPTE2110.(ST)";
+    EXPECT_FALSE(same_stream(session, 0, 1));
+}
+
+TEST(sdp_duplication, legs_of_one_frames_per_packet_are_one_stream_however_the_ptime_is_written)
+{
+    auto session = parse(DUPLICATED).value_or(Session{});
+    EXPECT_EQ(session.media.size(), size_t{2});
+    if (session.media.size() != 2) {
+        return;
+    }
+    session.media[0].packet_time_us = 120;  // a=ptime:0.12, as some senders write 125 us
+    session.media[1].packet_time_us = 125;
+    EXPECT_TRUE(same_stream(session, 0, 1));
 }
 
 TEST_MAIN(padl_sdp, sdp_test)

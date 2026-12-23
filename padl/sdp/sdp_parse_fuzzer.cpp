@@ -4,7 +4,7 @@
 /// libFuzzer harness for sdp::parse: it may not crash or read out of bounds, every pair of a media's
 /// reference clocks in force (RFC 7273 Section 4.8) compares consistently, a media's channel order
 /// (ST 2110-30 Section 6.2.2) and maxptime are well formed and round-trip, extension attributes as check_attributes(),
-/// and duplication groups (RFC 5888, RFC 7104) as check_duplication().
+/// and duplication groups (RFC 5888, RFC 7104) and each leg's pair rules as check_duplication().
 
 #include "padl/sdp/sdp_session.hpp"
 
@@ -106,6 +106,23 @@ void check_attributes(padl::sdp::Session session, std::string_view const value)
     }
 }
 
+/// A leg read alone is its media with no group; the pair rules are symmetric, and a leg is one stream with itself.
+void check_leg(padl::sdp::Session const& session, size_t const primary, size_t const media)
+{
+    auto const leg = padl::sdp::leg_session(session, media);
+    if (leg.media.size() != 1 || !leg.groups.empty() || leg.media[0] != session.media[media]) {
+        std::abort();
+    }
+    auto const a = session.effective_clocks(session.media[primary]);
+    auto const b = session.effective_clocks(session.media[media]);
+    bool const same = padl::sdp::same_stream(session, primary, media);
+    bool const symmetric = padl::sdp::related_clocks(a, b) == padl::sdp::related_clocks(b, a) &&
+        same == padl::sdp::same_stream(session, media, primary);
+    if (!symmetric || !padl::sdp::related_clocks(b, b) || !padl::sdp::same_stream(session, media, media)) {
+        std::abort();
+    }
+}
+
 /// The duplicated media lie in the session, each once, named by the DUP group in its order; two copies of the
 /// session written as one duplicated session read back as two legs tagged primary and secondary.
 void check_duplication(padl::sdp::Session const& session)
@@ -118,6 +135,7 @@ void check_duplication(padl::sdp::Session const& session)
         if (legs[i] >= session.media.size() || session.media[legs[i]].mid.empty() || std::ranges::count(legs, legs[i]) != 1) {
             std::abort();
         }
+        check_leg(session, legs[0], legs[i]);
     }
     auto const again = padl::sdp::parse(padl::sdp::to_string(padl::sdp::duplicated_session(session, session)));
     if (!again) {
