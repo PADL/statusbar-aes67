@@ -646,14 +646,16 @@ auto XdpTransport::commit(statusbar::net::EthernetTxSlot const& slot, size_t con
     // time now, since the driver may otherwise reuse the previous frame's. It cannot fail: the socket
     // is open and carries TX metadata.
     uint64_t const departure = phc_clock_ ? departure_ns : 0;  // no PHC: untimed (the tick's reading is 0)
-    return launch_clock_.commit(context_, slot.handle, length, departure, tick_phc_ns_);
+    return launch_clock_.commit(context_, slot.handle, length, departure, tick_phc_ns_, tick_nic_phc_ns_);
 }
 
 void XdpTransport::start_cycle() noexcept
 {
     // Reap TX completions, hold back the senders' frames, then offer the kernel the rest. The launch
-    // clock is read once here for the tick's commits.
+    // clock is read once here for the tick's commits, the NIC's PHC only when it gives no reading.
     tick_phc_ns_ = context_.tx_launch_time() ? statusbar::net::phc_now_ns(phc_clock_) : 0;
+    bool const nic_phc = tick_phc_ns_ == 0 && phc_clock_ && launch_clock_.reads_nic_phc();  // only where it is used
+    tick_nic_phc_ns_ = context_.tx_launch_time() && nic_phc ? statusbar::net::phc_now_ns(nic_phc_clock_) : 0;
     (void)context_.tx_complete();  // refused only before the socket is open
     refill_tx_pool();
     (void)context_.fill_replenish();  // it cannot fail
