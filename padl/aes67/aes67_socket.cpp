@@ -14,10 +14,12 @@
 #include <array>
 #include <atomic>
 #include <cerrno>
+#include <cstdint>
 #include <cstring>
 #include <format>
 #include <memory>
 #include <optional>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -28,81 +30,128 @@
 
 namespace padl::aes67 {
 
-namespace {
-
-class UdpRtcpPort final : public RtcpPort
+/// A kernel UDP socket at one RTCP endpoint: each datagram it reads is queued for every port on it, whose receive()
+/// returns its own queue. Control thread only.
+class RtcpSockets::Socket
 {
   public:
-    /// Datagrams one receive() reads at most.
+    /// Datagrams one drain() reads at most, so a flood cannot hold the reactor, and one port's queue holds.
     static constexpr size_t BATCH = 8;
     /// The largest datagram kept (an Ethernet MTU's worth).
     static constexpr size_t MAX_DATAGRAM = 1500;
 
-    UdpRtcpPort(
-        statusbar::net::FileDescriptor fd,
-        sockaddr_in const& destination,
-        statusbar::ip::IPv4Address const& local,
-        unsigned int const interface_index) noexcept
+    /// One port's datagrams not yet received.
+    class Inbox
+    {
+      public:
+        [[nodiscard]] auto full() const noexcept -> bool { return count_ == held_.size(); }
+        /// `payload` from `source` queued; the queue must not be full().
+        void push(std::span<uint8_t const> const payload, Endpoint const& source) noexcept
+        {
+            auto& slot = held_[(head_ + count_) % held_.size()];
+            std::ranges::copy(payload, slot.bytes.begin());
+            slot.length = payload.size();
+            slot.source = source;
+            ++count_;
+        }
+        /// Up to `out.size()` queued datagrams, each valid until release().
+        auto read(std::span<Datagram> const out) noexcept -> size_t
+        {
+            returned_ = std::min(out.size(), count_);
+            for (size_t i = 0; i < returned_; ++i) {
+                auto const& slot = held_[(head_ + i) % held_.size()];
+                out[i] = {.payload = std::span<uint8_t const>{slot.bytes}.first(slot.length), .source = slot.source};
+            }
+            return returned_;
+        }
+        /// The datagrams the last read() returned are done with.
+        void release() noexcept
+        {
+            head_ = (head_ + returned_) % held_.size();
+            count_ -= returned_;
+            returned_ = 0;
+        }
+        void count_refused() noexcept { refused_.fetch_add(1, std::memory_order_relaxed); }
+        /// Datagrams refused while this port drained (too long, or not for this endpoint); any thread.
+        [[nodiscard]] auto refused() const noexcept -> uint64_t { return refused_.load(std::memory_order_relaxed); }
+
+      private:
+        struct Held
+        {
+            std::array<uint8_t, MAX_DATAGRAM> bytes{};
+            size_t length{0};
+            Endpoint source;
+        };
+        std::array<Held, BATCH> held_{};
+        size_t head_{0};
+        size_t count_{0};
+        size_t returned_{0};
+        std::atomic<uint64_t> refused_{0};
+    };
+
+    Socket(statusbar::net::FileDescriptor fd, statusbar::ip::IPv4Address const& local, unsigned int const interface_index) noexcept
         : fd_{std::move(fd)}
-        , destination_{destination}
         , local_{local}
         , interface_index_{interface_index}
     {}
 
-    [[nodiscard]] auto fd() const noexcept -> int override { return fd_.get(); }
+    [[nodiscard]] auto fd() const noexcept -> int { return fd_.get(); }
+    /// `inbox`, which must stay until detach(), queues every datagram read from now on.
+    void attach(Inbox& inbox) { inboxes_.push_back(&inbox); }
+    void detach(Inbox const& inbox) noexcept { std::erase(inboxes_, &inbox); }
 
-    auto receive(std::span<Datagram> const out) noexcept -> size_t override
+    /// Reads up to BATCH datagrams into every inbox, stopping while one is full (the rest stay queued in the kernel, the
+    /// socket readable); a refused one is counted to `reader`, the port draining.
+    void drain(Inbox& reader) noexcept
     {
-        // At most `want` datagrams read per call, refused ones included, so a flood cannot hold the reactor.
-        size_t const want = std::min(out.size(), BATCH);
-        size_t written = 0;
-        for (size_t reads = 0; reads < want; ++reads) {
+        for (size_t reads = 0; reads < BATCH; ++reads) {
             sockaddr_in source{};
-            auto const read = read_one(buffers_[written], source);
+            auto const read = read_one(source);
             if (!read) {
-                break;
+                return;
             }
             if (!read->accepted) {
-                dropped_.fetch_add(1, std::memory_order_relaxed);
+                reader.count_refused();
                 continue;
             }
-            out[written] = {
-                .payload = std::span<uint8_t const>{buffers_[written]}.first(read->length),
-                .source = statusbar::net::ipv4_endpoint(source)};
-            ++written;
+            if (!deliver(std::span{buffer_}.first(read->length), statusbar::net::ipv4_endpoint(source))) {
+                return;
+            }
         }
-        return written;
     }
 
-    auto send(std::span<uint8_t const> const packet) noexcept -> statusbar::Status override
+    /// `payload` from `source` queued in every inbox; whether all still have room.
+    auto deliver(std::span<uint8_t const> const payload, Endpoint const& source) noexcept -> bool
+    {
+        for (auto* const inbox : inboxes_) {
+            inbox->push(payload, source);
+        }
+        return std::ranges::none_of(inboxes_, &Inbox::full);
+    }
+
+    [[nodiscard]] auto send_datagram(sockaddr_in const& destination, std::span<uint8_t const> const packet) const noexcept
+        -> statusbar::Status
     {
         ssize_t const sent = ::sendto(
-            fd_.get(),
-            packet.data(),
-            packet.size(),
-            MSG_DONTWAIT,
-            statusbar::net::sockaddr_cast(destination_),
-            sizeof(destination_));
+            fd_.get(), packet.data(), packet.size(), MSG_DONTWAIT, statusbar::net::sockaddr_cast(destination), sizeof(destination));
         if (sent < 0) {
             return statusbar::failure(statusbar::net::errno_code());
         }
         return statusbar::success();
     }
 
-    [[nodiscard]] auto dropped() const noexcept -> uint64_t override { return dropped_.load(std::memory_order_relaxed); }
-
   private:
-    /// A datagram read: its length, and whether it was whole and for this port.
+    /// A datagram read: its length, and whether it was whole and for this socket.
     struct Read
     {
         size_t length{0};
         bool accepted{false};
     };
 
-    /// Reads one datagram into `buffer`, its source into `source`; nullopt when none is waiting.
-    [[nodiscard]] auto read_one(std::span<uint8_t> const buffer, sockaddr_in& source) noexcept -> std::optional<Read>
+    /// Reads one datagram into buffer_, its source into `source`; nullopt when none is waiting.
+    [[nodiscard]] auto read_one(sockaddr_in& source) noexcept -> std::optional<Read>
     {
-        iovec iov{.iov_base = buffer.data(), .iov_len = buffer.size()};
+        iovec iov{.iov_base = buffer_.data(), .iov_len = buffer_.size()};
         alignas(cmsghdr) std::array<uint8_t, PKTINFO_SPACE> control{};
         msghdr header{
             .msg_name = &source,
@@ -124,11 +173,54 @@ class UdpRtcpPort final : public RtcpPort
     }
 
     statusbar::net::FileDescriptor fd_;
-    sockaddr_in destination_;
     statusbar::ip::IPv4Address local_;  ///< the bound address: the group, or this host's
-    unsigned int interface_index_;      ///< the group's interface, or 0 for a unicast port
-    std::array<std::array<uint8_t, MAX_DATAGRAM>, BATCH> buffers_{};
-    std::atomic<uint64_t> dropped_{0};
+    unsigned int interface_index_;      ///< the group's interface, or 0 for a unicast socket
+    std::array<uint8_t, MAX_DATAGRAM> buffer_{};
+    std::vector<Inbox*> inboxes_;
+};
+
+namespace {
+
+using RtcpSocket = RtcpSockets::Socket;
+
+/// One session's port on an RtcpSocket, which it may share: it sends to its own destination and receives every
+/// datagram the socket reads. Shared, its queue may hold datagrams another port read while the socket polls idle: a
+/// session sharing one reads them at its next on_ready().
+class UdpRtcpPort final : public RtcpPort
+{
+  public:
+    UdpRtcpPort(std::shared_ptr<RtcpSocket> socket, Endpoint const& destination)
+        : socket_{std::move(socket)}
+        , destination_{statusbar::net::ipv4_sockaddr_in(destination.address, destination.port)}
+    {
+        socket_->attach(inbox_);
+    }
+    UdpRtcpPort(UdpRtcpPort const&) = delete;
+    auto operator=(UdpRtcpPort const&) -> UdpRtcpPort& = delete;
+    UdpRtcpPort(UdpRtcpPort&&) = delete;
+    auto operator=(UdpRtcpPort&&) -> UdpRtcpPort& = delete;
+    ~UdpRtcpPort() override { socket_->detach(inbox_); }
+
+    [[nodiscard]] auto fd() const noexcept -> int override { return socket_->fd(); }
+
+    auto receive(std::span<Datagram> const out) noexcept -> size_t override
+    {
+        inbox_.release();
+        socket_->drain(inbox_);
+        return inbox_.read(out);
+    }
+
+    auto send(std::span<uint8_t const> const packet) noexcept -> statusbar::Status override
+    {
+        return socket_->send_datagram(destination_, packet);
+    }
+
+    [[nodiscard]] auto dropped() const noexcept -> uint64_t override { return inbox_.refused(); }
+
+  private:
+    std::shared_ptr<RtcpSocket> socket_;
+    sockaddr_in destination_;
+    RtcpSocket::Inbox inbox_;
 };
 
 /// Every IPv4 address of the interface `name` in `list`, and whether it is a loopback interface.
@@ -367,13 +459,14 @@ auto open_receive_socket(
     return std::move(*fd);
 }
 
-auto open_rtcp_socket(InterfaceInfo const& interface, RtcpOptions const& options)
-    -> statusbar::StatusValue<std::unique_ptr<RtcpPort>>
+namespace {
+
+/// The socket at `local`, an RTCP endpoint of `options`: groups share their port (another RTCP session, an RTP receiver
+/// of another stream); a unicast address and port is this socket's alone, so a second bind fails with address_in_use.
+[[nodiscard]] auto open_rtcp_endpoint(InterfaceInfo const& interface, RtcpOptions const& options, Endpoint const& local)
+    -> statusbar::StatusValue<std::shared_ptr<RtcpSocket>>
 {
     bool const multicast = options.destination.address.is_multicast();
-    Endpoint const local = rtcp_local_endpoint(interface, options);
-    // Groups share their port (another RTCP session, an RTP receiver of another stream); a unicast
-    // address and port is this port's alone, so a second bind fails with address_in_use.
     auto fd = open_receive_socket(interface, local, multicast, multicast ? options.source : std::nullopt);
     if (!fd) {
         return statusbar::failure(fd.error());
@@ -383,11 +476,51 @@ auto open_rtcp_socket(InterfaceInfo const& interface, RtcpOptions const& options
     if (auto set = prepare_send(fd->get(), interface, options.destination.address, options.ttl, options.dscp, false, true); !set) {
         return statusbar::failure(set.error());
     }
-    return std::make_unique<UdpRtcpPort>(
-        std::move(*fd),
-        statusbar::net::ipv4_sockaddr_in(options.destination.address, options.destination.port),
-        local.address,
-        multicast ? interface.index : 0U);
+    return std::make_shared<RtcpSocket>(std::move(*fd), local.address, multicast ? interface.index : 0U);
+}
+
+}  // namespace
+
+auto open_rtcp_socket(InterfaceInfo const& interface, RtcpOptions const& options)
+    -> statusbar::StatusValue<std::unique_ptr<RtcpPort>>
+{
+    auto socket = open_rtcp_endpoint(interface, options, rtcp_local_endpoint(interface, options));
+    if (!socket) {
+        return statusbar::failure(socket.error());
+    }
+    return std::make_unique<UdpRtcpPort>(std::move(*socket), options.destination);
+}
+
+auto RtcpSockets::open(InterfaceInfo const& interface, RtcpOptions const& options)
+    -> statusbar::StatusValue<std::unique_ptr<RtcpPort>>
+{
+    // The kernel gives every socket on a group each datagram: a group's port has its own.
+    auto socket = options.destination.address.is_multicast()
+        ? open_rtcp_endpoint(interface, options, rtcp_local_endpoint(interface, options))
+        : shared_socket(interface, options);
+    if (!socket) {
+        return statusbar::failure(socket.error());
+    }
+    return std::make_unique<UdpRtcpPort>(std::move(*socket), options.destination);
+}
+
+auto RtcpSockets::shared_socket(InterfaceInfo const& interface, RtcpOptions const& options)
+    -> statusbar::StatusValue<std::shared_ptr<RtcpSocket>>
+{
+    std::erase_if(open_, [](Open const& entry) { return entry.socket.expired(); });
+    Endpoint const local = rtcp_local_endpoint(interface, options);
+    auto const shared = std::ranges::find(open_, local, &Open::local);
+    if (shared != open_.end()) {
+        if (shared->dscp != options.dscp) {
+            return statusbar::failure(std::errc::address_in_use);  // one marking per socket: not this port's
+        }
+        return shared->socket.lock();
+    }
+    auto socket = open_rtcp_endpoint(interface, options, local);
+    if (socket) {
+        open_.push_back({.local = local, .dscp = options.dscp, .socket = *socket});
+    }
+    return socket;
 }
 
 }  // namespace padl::aes67

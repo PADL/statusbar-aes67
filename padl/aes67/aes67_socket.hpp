@@ -11,10 +11,12 @@
 #include "statusbar/net/net_socket.hpp"
 #include "statusbar/status/status.hpp"
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <netinet/in.h>
@@ -64,5 +66,36 @@ inline constexpr size_t PKTINFO_SPACE = CMSG_SPACE(sizeof(in_pktinfo));
 /// with RtcpOptions::dscp.
 [[nodiscard]] auto open_rtcp_socket(InterfaceInfo const& interface, RtcpOptions const& options)
     -> statusbar::StatusValue<std::unique_ptr<RtcpPort>>;
+
+/// One interface's unicast RTCP sockets, one per local endpoint, shared by every port opened there: RFC 3550 Section 11
+/// pairs RTCP with the RTP port at each end, so this host's input from a peer's port and its output to the same port
+/// of that peer report at one local endpoint. Control thread only.
+class RtcpSockets
+{
+  public:
+    /// A kernel UDP socket at one RTCP endpoint and the ports that read it (aes67_socket.cpp).
+    class Socket;
+
+    /// open_rtcp_socket(), except that a unicast port whose local endpoint is open already shares that socket: each
+    /// datagram it receives reaches every port there, and it keeps the TTL of the port that opened it. A port with
+    /// another DSCP fails address_in_use, as a second bind would: one socket leaves with one marking.
+    [[nodiscard]] auto open(InterfaceInfo const& interface, RtcpOptions const& options)
+        -> statusbar::StatusValue<std::unique_ptr<RtcpPort>>;
+
+  private:
+    /// The socket at the unicast local endpoint of `options`: the one open there (address_in_use when its DSCP is
+    /// another), else a new one kept in open_.
+    [[nodiscard]] auto shared_socket(InterfaceInfo const& interface, RtcpOptions const& options)
+        -> statusbar::StatusValue<std::shared_ptr<Socket>>;
+
+    /// A unicast endpoint's socket and the DSCP it leaves with (its first port's).
+    struct Open
+    {
+        Endpoint local;
+        uint8_t dscp{0};
+        std::weak_ptr<Socket> socket;
+    };
+    std::vector<Open> open_;
+};
 
 }  // namespace padl::aes67

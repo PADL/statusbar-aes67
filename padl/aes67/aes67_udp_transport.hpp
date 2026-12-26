@@ -5,7 +5,8 @@
 
 /// AES67 over UDP sockets: per receiver a socket bound to its destination, drained with recvmmsg();
 /// per sender an unconnected socket marked with SendOptions::dscp, its packets rendered into a
-/// SEND_BATCH sendmmsg() batch; per RTCP session one socket at the RTCP endpoint for both directions.
+/// SEND_BATCH sendmmsg() batch; per RTCP endpoint one socket for both directions, which a unicast endpoint's sessions
+/// share (RtcpSockets).
 
 #include "padl/aes67/aes67_socket.hpp"
 #include "padl/aes67/aes67_transport.hpp"
@@ -65,7 +66,8 @@ class UdpTransport final : public Transport
     /// SendOptions::vlan: a socket cannot tag.
     [[nodiscard]] auto open_send(SendOptions const& options) -> statusbar::StatusValue<std::unique_ptr<SendPort>> override;
     /// A socket bound to the group (joined) or to RtcpOptions::local, marked
-    /// with RtcpOptions::dscp; multicast loops back, so a session sees its own reports.
+    /// with RtcpOptions::dscp; multicast loops back, so a session sees its own reports. Ports at one unicast local
+    /// endpoint share its socket, each receiving every datagram (RtcpSockets::open()).
     [[nodiscard]] auto open_rtcp(RtcpOptions const& options) -> statusbar::StatusValue<std::unique_ptr<RtcpPort>> override;
 
     /// Truncated datagrams (malformed); the receivers check the rest, and another group's datagrams on a
@@ -88,6 +90,7 @@ class UdpTransport final : public Transport
     InterfaceInfo interface_;
     Options options_;
     std::vector<Endpoint> unicast_;  ///< destinations of the unicast receive ports (control thread)
+    RtcpSockets rtcp_sockets_;       ///< the unicast RTCP endpoints open (control thread)
     size_t live_ports_{0};           ///< receive ports not yet destroyed (control thread)
     RefusalCounter refusals_;
 };

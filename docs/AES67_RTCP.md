@@ -94,5 +94,13 @@ schedules, the IPMX sender report, intervals, jitter and the CNAME; the module o
   (RFC 3605), received here at the same port; otherwise, for a unicast stream, reports go
   to the sender (the source filter's source, else the origin address) at the same port. `a=rtcp-mux`
   leaves the stream with no RTCP (`rtcp_multiplexed`).
+- A unicast sender's reports arrive at this host's address at its destination's port + 1, the
+  port a receiver of its stream reports from (RFC 3550 Section 11). A host that both receives a
+  peer's unicast stream at port P and sends one to the peer's port P meets the peer there twice:
+  `UdpTransport` opens one socket per unicast RTCP endpoint (`RtcpSockets`), every port on it
+  receives each datagram, and each session applies what is its own (a receiver reads its stream's
+  source and SSRC, a sender the report blocks about its SSRC). A drain stops while a port's queue is full, so no
+  port loses one another read. The socket leaves with the first port's TTL and DSCP; a port with
+  another DSCP fails `address_in_use`, as a second bind would.
 - Times are PTP nanoseconds supplied by the caller (`on_ready()`, `tick()`); a report
   scheduled far beyond the minimum (PTP stepped back) is re-armed.
