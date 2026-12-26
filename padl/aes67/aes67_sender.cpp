@@ -220,6 +220,9 @@ void Sender::bump_session_version()
         session_version_ = static_cast<uint64_t>(std::max<int64_t>(seconds.count(), 0)) & SESSION_ID_MASK;
     }
     session_version_ = (session_version_ + 1) & SESSION_ID_MASK;
+    if (version_leader_ != nullptr) {
+        version_leader_->bump_session_version();
+    }
 }
 
 void Sender::set_name(std::string name)

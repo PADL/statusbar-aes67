@@ -252,6 +252,41 @@ TEST(aes67_sender, writes_sdp_that_parses_back)
     EXPECT_EQ(replacement.name(), std::string{"Bridge : Test"});
 }
 
+// RFC 8866 Section 5.2: a duplicated session (sdp::duplicated_session()) announces the primary's version, which moves
+// on when only the secondary leg changes once the secondary follows it
+TEST(aes67_sender, a_secondary_leg_change_advances_its_leader_version)
+{
+    LoopTransport red;
+    LoopTransport blue;
+    PatternSource source{6};
+    Sender primary{STEREO_L24, source.provider(), red, "Test"};
+    Sender secondary{STEREO_L24, source.provider(), blue, "Test"};
+    secondary.set_version_leader(&primary);
+    EXPECT_TRUE(primary.configure(Destination{.address = IPv4Address{239, 69, 1, 2}, .port = 5004}));
+    EXPECT_TRUE(secondary.configure(Destination{.address = IPv4Address{239, 69, 1, 2}, .port = 5004}));
+    auto const pair = [&] {
+        return padl::sdp::duplicated_session(
+            primary.session().value_or(padl::sdp::Session{}), secondary.session().value_or(padl::sdp::Session{}));
+    };
+    auto const before = pair();
+    secondary.set_grandmaster(GRANDMASTER);
+    auto const after = pair();
+    EXPECT_EQ(after.session_version, before.session_version + 1);
+    EXPECT_EQ(after.session_id, before.session_id);
+    EXPECT_TRUE(
+        padl::sdp::to_string(after).find("a=ts-refclk:ptp=IEEE1588-2008:00-1D-C1-FF-FE-12-34-56:0\r\n") != std::string::npos);
+    secondary.set_grandmaster(GRANDMASTER);  // unchanged: neither moves
+    EXPECT_EQ(pair().session_version, after.session_version);
+    {
+        auto const hold = secondary.hold_reports();  // the secondary's media declares IPMX: the pair one on again
+        EXPECT_EQ(pair().session_version, after.session_version + 1);
+    }
+    Sender replacement{STEREO_L24, source.provider(), blue, "Test"};
+    replacement.continue_from(secondary);  // the leader is the caller's to set again
+    replacement.set_name("Renamed");
+    EXPECT_EQ(pair().session_version, after.session_version + 2);  // the hold's end only
+}
+
 TEST(aes67_sender, an_802_1as_grandmaster_is_named_without_a_domain)
 {
     LoopTransport transport;

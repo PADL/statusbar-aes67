@@ -104,6 +104,11 @@ class Sender
     /// Call before configure(), off the real-time thread.
     void set_session_id(uint64_t const id) noexcept { session_id_ = id & SESSION_ID_MASK; }
     [[nodiscard]] auto session_id() const noexcept -> uint64_t { return session_id_; }
+    /// Each move of this sender's session version moves `leader`'s on too: `leader` is the primary of a duplicated
+    /// session whose secondary leg this is (sdp::duplicated_session() announces the primary's version alone). nullptr,
+    /// the default: none. `leader` must outlive this sender or be cleared first; continue_from() does not carry it.
+    /// Off the real-time thread.
+    void set_version_leader(Sender* const leader) noexcept { version_leader_ = leader; }
     /// A session id from `key` (FNV-1a), the same for the same key, positive
     /// in any signed 64-bit reading and never 0.
     [[nodiscard]] static constexpr auto stable_session_id(std::string_view const key) noexcept -> uint64_t
@@ -282,7 +287,7 @@ class Sender
     Transport& transport_;
     std::string name_;
     std::vector<sdp::Attribute> attributes_;
-    /// One version on (the first: the wall clock's seconds, one on).
+    /// One version on (the first: the wall clock's seconds, one on), and the leader's (set_version_leader()).
     void bump_session_version();
     /// The frames a frame port, or a gathering packet port, found missing in its run (SendProgress::lost) since the last
     /// reading, counted lost; a reading behind the last (a page older than one already read) counts nothing.
@@ -392,6 +397,7 @@ class Sender
     statusbar::itc::SeqlockValue<SendState> send_state_;  ///< real-time -> RTCP session
     uint64_t session_id_{0};
     uint64_t session_version_{0};
+    Sender* version_leader_{nullptr};  ///< set_version_leader()
     std::optional<Grandmaster> grandmaster_;
     uint64_t tick_ns_{0};   ///< this tick's time: the departure of what it sends
     uint64_t place_ns_{0};  ///< set_launch_place_ns()'s, added to the departure
