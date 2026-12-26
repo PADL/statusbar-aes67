@@ -98,7 +98,10 @@ How the `aes67` module's `Sender` frames, times and describes a stream; the modu
   `configure()`, grandmaster change (`traceable` included), rename and change of attributes. Ids and versions are kept
   to 63 bits. `continue_from()` carries the id and version (and the send offset, grandmaster, media
   clock, name and attributes) to a replacement sender, so its next `configure()` announces the same
-  session one version on.
+  session one version on. A duplicated session (`sdp::duplicated_session()`) announces the primary's version alone:
+  `set_version_leader(&primary)` on the secondary moves the primary's version on with each of the secondary's, so a
+  change to the secondary leg alone (its grandmaster, its IPMX declaration) is a new version of the pair. A change
+  made to both legs then moves it by two. `continue_from()` does not carry the leader.
 - `set_attributes()` gives `session()` session-level attributes the caller interprets (`sdp::Attribute`, such as
   an `x-` extension naming the stream in a control protocol), written after the sender's own, in order.
 - `set_st2110(true)` gives `session()` ST 2110-30's form (Section 6.2): the channel order as an fmtp
