@@ -379,9 +379,6 @@ TEST(aes67_udp, a_unicast_rtcp_port_reaches_its_peer)
     auto b = (*transport)->open_rtcp({.destination = {.address = x, .port = port}, .local = {.address = y, .port = port}});
     EXPECT_TRUE(a.has_value());
     EXPECT_TRUE(b.has_value());
-    // A unicast address and port is one port's: a second is refused rather than splitting its reports.
-    auto again = (*transport)->open_rtcp({.destination = {.address = y, .port = port}, .local = {.address = x, .port = port}});
-    EXPECT_TRUE(again.error() == std::errc::address_in_use);
     std::array<uint8_t, 8> const packet{0x80, 0xC9, 0x00, 0x01, 0x00, 0x00, 0x00, 0x09};
     EXPECT_TRUE((*a)->send(packet).has_value());
     auto const [to_b, from_a] = receive_rtcp(**b);
@@ -391,6 +388,59 @@ TEST(aes67_udp, a_unicast_rtcp_port_reaches_its_peer)
     auto const [to_a, from_b] = receive_rtcp(**a);
     EXPECT_EQ(to_a.size(), packet.size());
     EXPECT_TRUE(from_b == (Endpoint{.address = y, .port = port}));
+}
+
+// An input from a peer's port and an output to the same port of that peer report at one local endpoint (RFC 3550
+// Section 11): their ports share its socket, and each receives every datagram the peer sends there.
+TEST(aes67_udp, ports_at_one_unicast_rtcp_endpoint_share_its_datagrams)
+{
+    auto transport = UdpTransport::open("lo");
+    EXPECT_TRUE(transport.has_value());
+    IPv4Address const x = own_loopback();
+    IPv4Address const y{127, static_cast<uint8_t>(x.octet(1) + 64), x.octet(2), x.octet(3)};
+    uint16_t const port = 45113;
+    RtcpOptions const here{.destination = {.address = y, .port = port}, .local = {.address = x, .port = port}};
+    auto input = (*transport)->open_rtcp(here);
+    auto output = (*transport)->open_rtcp(here);
+    auto peer = (*transport)->open_rtcp({.destination = {.address = x, .port = port}, .local = {.address = y, .port = port}});
+    EXPECT_TRUE(input.has_value() && output.has_value() && peer.has_value());
+    if (!input || !output || !peer) {
+        return;
+    }
+    EXPECT_EQ((*input)->fd(), (*output)->fd());
+    RtcpOptions remarked = here;
+    remarked.dscp = 46;  // a socket leaves with one marking: another DSCP is refused, as a second bind would be
+    EXPECT_TRUE((*transport)->open_rtcp(remarked).error() == std::errc::address_in_use);
+    std::array<uint8_t, 8> const packet{0x80, 0xC9, 0x00, 0x01, 0x00, 0x00, 0x00, 0x0B};
+    EXPECT_TRUE((*peer)->send(packet).has_value());
+    EXPECT_EQ(receive_rtcp(**input).first.size(), packet.size());
+    EXPECT_EQ(receive_rtcp(**output).first.size(), packet.size());
+    EXPECT_TRUE((*output)->send(packet).has_value());
+    auto const [to_peer, from] = receive_rtcp(**peer);
+    EXPECT_EQ(to_peer.size(), packet.size());
+    EXPECT_TRUE(from == (Endpoint{.address = x, .port = port}));
+    // a burst past one port's queue: a drain stops while a queue is full, so each port receives every datagram
+    constexpr size_t BURST = 20;
+    for (size_t i = 0; i < BURST; ++i) {
+        EXPECT_TRUE((*peer)->send(packet).has_value());
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds{20});
+    std::array<size_t, 2> counted{};
+    std::array<Datagram, 4> batch{};
+    for (int round = 0; round < 20; ++round) {
+        counted[0] += (*input)->receive(batch);
+        counted[1] += (*output)->receive(batch);
+    }
+    EXPECT_EQ(counted[0], BURST);
+    EXPECT_EQ(counted[1], BURST);
+    EXPECT_EQ((*input)->dropped() + (*output)->dropped(), uint64_t{0});
+    // the socket stays for the port left, and closes with the last
+    input->reset();
+    EXPECT_TRUE((*peer)->send(packet).has_value());
+    EXPECT_EQ(receive_rtcp(**output).first.size(), packet.size());
+    output->reset();
+    auto const fresh = open_rtcp_socket(*find_interface("lo"), here);
+    EXPECT_TRUE(fresh.has_value());  // the endpoint is free again: a bind of its own succeeds
 }
 
 // ts-refclk:localmac names the interface's hardware address; loopback's is all zeros, so none (RFC 7273 Section 4.8)

@@ -258,7 +258,7 @@ auto UdpTransport::open_send(SendOptions const& options) -> statusbar::StatusVal
 
 auto UdpTransport::open_rtcp(RtcpOptions const& options) -> statusbar::StatusValue<std::unique_ptr<RtcpPort>>
 {
-    return open_rtcp_socket(interface_, options);
+    return rtcp_sockets_.open(interface_, options);
 }
 
 }  // namespace padl::aes67
