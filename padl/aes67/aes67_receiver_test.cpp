@@ -522,6 +522,108 @@ TEST(aes67_receiver, a_gap_on_probation_counts_nothing_lost)
     EXPECT_EQ(receiver.counters().lost, uint64_t{FPP});  // 14 alone: 11 went missing on probation
 }
 
+// A backlog queued before the first drain (a socket opened before the clock runs) then the stream 500 packets on (the
+// overflow the kernel dropped): drained, the gap counts lost; discarded first, nothing does and the live stream is placed.
+TEST(aes67_receiver, packets_discarded_before_the_first_drain_count_nothing_lost)
+{
+    Endpoint const group{.address = IPv4Address{239, 69, 1, 2}, .port = 5004};
+    uint64_t const base = 48'000ULL * 9000;
+    auto run = [&](bool const discard) {
+        LoopTransport transport;
+        RecordingSink sink;
+        Receiver receiver{STEREO_L24, sink.handler(), transport};
+        EXPECT_TRUE(receiver.configure(stream_session(group)));
+        auto queue = [&](uint16_t const seq) {
+            transport.queue.push_back({group, rtp_packet(seq, static_cast<uint32_t>(base + (uint64_t{seq} * FPP)))});
+        };
+        for (uint16_t seq = 0; seq < 200; ++seq) {
+            queue(seq);
+        }
+        if (discard) {
+            receiver.discard_arrived();  // up to MAX_BATCHES * BATCH = 128 a tick
+            receiver.discard_arrived();
+        }
+        EXPECT_EQ(transport.queue.size(), discard ? size_t{0} : size_t{200});
+        for (uint16_t seq = 700; seq < 710; ++seq) {
+            queue(seq);
+        }
+        for (int tick = 0; tick < 3; ++tick) {
+            receiver.drain(base + (uint64_t{710} * FPP));
+        }
+        return std::pair{receiver.counters(), sink.blocks.empty() ? uint64_t{0} : sink.blocks.front().first_index};
+    };
+    auto const [drained, drained_first] = run(false);
+    EXPECT_EQ(drained.lost, uint64_t{500} * FPP);
+    EXPECT_EQ(drained.packets, uint64_t{210});
+    EXPECT_EQ(drained_first, base);
+    auto const [discarded, discarded_first] = run(true);
+    EXPECT_EQ(discarded.lost, uint64_t{0});
+    EXPECT_EQ(discarded.packets, uint64_t{10});
+    EXPECT_EQ(discarded.dropped, uint64_t{0});
+    EXPECT_EQ(discarded_first, base + (uint64_t{700} * FPP));
+}
+
+// A discard with nothing arrived keeps the stream: a packet missing across it is still counted lost.
+TEST(aes67_receiver, a_discard_with_nothing_arrived_keeps_the_stream)
+{
+    LoopTransport transport;
+    RecordingSink sink;
+    Receiver receiver{STEREO_L24, sink.handler(), transport};
+    transport.every_tick = true;
+    Endpoint const group{.address = IPv4Address{239, 69, 1, 2}, .port = 5004};
+    EXPECT_TRUE(receiver.configure(stream_session(group)));
+    uint64_t const base = 48'000ULL * 9000;
+    auto send = [&](uint16_t const seq) {
+        transport.queue.push_back({group, rtp_packet(seq, static_cast<uint32_t>(base + (uint64_t{seq} * FPP)))});
+        receiver.drain(base + (uint64_t{seq} * FPP));
+    };
+    for (uint16_t seq = 0; seq < 10; ++seq) {
+        send(seq);
+    }
+    receiver.discard_arrived();
+    send(11);
+    EXPECT_EQ(receiver.counters().lost, uint64_t{FPP});
+    EXPECT_EQ(receiver.counters().packets, uint64_t{11});
+}
+
+// A discard keeps a sender-clocked stream's learnt source and offset: after it, the stream goes on placed at once, its
+// sequence restarted, nothing counted lost or dropped.
+TEST(aes67_receiver, a_discard_keeps_a_sender_clocked_stream_s_source_and_offset)
+{
+    LoopTransport transport;
+    RecordingSink sink;
+    Receiver receiver{STEREO_L24, sink.handler(), transport};
+    receiver.set_sender_clock(true);
+    Endpoint const group{.address = IPv4Address{239, 69, 1, 2}, .port = 5004};
+    auto session = stream_session(group, std::nullopt);
+    session.media.front().media_clock = padl::sdp::MediaClock::sender();
+    EXPECT_TRUE(receiver.configure(session));
+    receiver.set_offset(1000);
+    uint64_t const base = 48'000ULL * 9000;
+    auto queue = [&](uint16_t const seq) {
+        transport.queue.push_back({group, offset_packet(seq, base + (uint64_t{seq} * FPP), 1000)});
+    };
+    for (uint16_t seq = 0; seq < 10; ++seq) {
+        queue(seq);
+    }
+    receiver.drain(base + (uint64_t{10} * FPP));
+    auto const ssrc = receiver.ssrc();
+    for (uint16_t seq = 10; seq < 20; ++seq) {
+        queue(seq);
+    }
+    receiver.discard_arrived();
+    for (uint16_t seq = 500; seq < 505; ++seq) {
+        queue(seq);
+    }
+    receiver.drain(base + (uint64_t{505} * FPP));
+    EXPECT_TRUE(ssrc.has_value() && receiver.ssrc() == ssrc);
+    EXPECT_TRUE(receiver.offset() == std::optional<uint32_t>{1000});
+    EXPECT_EQ(receiver.counters().packets, uint64_t{15});
+    EXPECT_EQ(receiver.counters().lost, uint64_t{0});
+    EXPECT_EQ(receiver.counters().dropped, uint64_t{0});
+    EXPECT_TRUE(receiver.receive_state().valid && receiver.receive_state().ssrc == ssrc.value_or(0));
+}
+
 // A jump of 2900 the sequence then follows for RtpSequence::MAX_MISORDER packets was loss: a later confirmed jump
 // leaves it counted.
 TEST(aes67_receiver, a_jump_the_sequence_follows_on_from_stays_lost)

@@ -80,6 +80,11 @@ class Receiver
     /// (the media clock's index at the current PTP time), behind the due-tick gate; from a frame port
     /// (ReceivePort::frames()), the frames it placed.
     void drain(uint64_t now_index) noexcept;
+    /// Read what has arrived and drop it, neither handed on nor counted, the sequence restarted (the source kept) when
+    /// anything was: for a tick that cannot place frames (no PTP), so what queued meanwhile is not placed stale and the
+    /// gap after it is not counted lost. A port error is noted as by drain(). Up to MAX_BATCHES batches a call; a frame
+    /// port is not read. Real-time safe.
+    void discard_arrived() noexcept;
 
     [[nodiscard]] auto format() const noexcept -> StreamFormat const& { return format_; }
     [[nodiscard]] auto state() const noexcept -> State { return state_; }
@@ -156,6 +161,9 @@ class Receiver
     void forget_offset() noexcept;
     /// Receives and accepts up to MAX_BATCHES batches; true when every batch came back full (more may wait).
     [[nodiscard]] auto receive_batches(uint64_t now_index) noexcept -> bool;
+    /// Reads up to MAX_BATCHES batches into batch_, `per_batch(n)` after each; true when every batch came back full.
+    template <class PerBatch>
+    [[nodiscard]] auto read_batches(PerBatch const& per_batch) noexcept -> bool;
     /// Sets the due-tick gate after a drain: open after a backlog or a new source, else a tick before the next packet is due.
     void set_gate(uint64_t now_index, bool backlog) noexcept;
     /// Counts a packet the depacketizer refused, forgetting the offset when it adopted a sender-clocked stream's new

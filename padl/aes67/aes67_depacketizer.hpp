@@ -80,6 +80,13 @@ class Depacketizer
 
     /// Forgets the source, its sequence, reorder window and jitter: the next packet starts the stream afresh.
     void reset() noexcept;
+    /// Forgets the sequence, its reorder window and the jitter's last transit, the source kept: the next packet starts
+    /// them afresh, counting nothing lost.
+    void restart() noexcept
+    {
+        restart_sequence();
+        have_transit_ = false;
+    }
     /// Whether admit() restarted the stream (adopted a new source) since the last call.
     [[nodiscard]] auto clear_restarted() noexcept -> bool
     {
@@ -127,10 +134,10 @@ class Depacketizer
     /// Whether a packet `sequence` RtpSequence admitted `step` past its highest is a step of a validated sequence,
     /// whose gap is lost; a jump it confirmed back to where the recent jumps left withdraws their loss (notify_jump()).
     [[nodiscard]] auto notify_step(bool was_validated, uint16_t sequence, uint16_t step) noexcept -> bool;
-    /// Accounts an admitted packet's place in the sequence, its gap lost when `counted`; false to drop it.
-    [[nodiscard]] auto place(uint16_t sequence, uint32_t frames, bool counted) noexcept -> bool;
     /// Forgets the sequence and its reorder window: the next packet starts them afresh, counting nothing lost.
     void restart_sequence() noexcept;
+    /// Accounts an admitted packet's place in the sequence, its gap lost when `counted`; false to drop it.
+    [[nodiscard]] auto place(uint16_t sequence, uint32_t frames, bool counted) noexcept -> bool;
     /// Restarts the reorder window at `sequence`.
     void start_window(uint16_t sequence) noexcept;
     /// Moves the window `ahead` to `sequence`, counting the packets skipped as lost when `counted`.
