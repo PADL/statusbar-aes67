@@ -263,6 +263,33 @@ void Receiver::drain(uint64_t const now_index) noexcept
     set_gate(now_index, backlog);
 }
 
+template <class PerBatch>
+auto Receiver::read_batches(PerBatch const& per_batch) noexcept -> bool
+{
+    for (size_t round = 0; round < MAX_BATCHES; ++round) {
+        size_t const n = port_->receive(batch_);
+        per_batch(n);
+        if (n < batch_.size()) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void Receiver::discard_arrived() noexcept
+{
+    if (!port_ || frames_ != nullptr) {
+        return;
+    }
+    bool any = false;
+    (void)read_batches([&any](size_t const n) { any = any || n != 0; });
+    notify_port_error();
+    if (any) {
+        next_poll_index_ = 0;
+        depacketizer_.restart();  // the next packet starts the sequence afresh
+    }
+}
+
 auto Receiver::gate_closed(uint64_t const now_index) const noexcept -> bool
 {
     // Skip until a packet can be there, unless the clock stepped back past the gate's horizon.
@@ -333,8 +360,7 @@ auto Receiver::receive_batches(uint64_t const now_index) noexcept -> bool
 {
     this_drain_ = {};
     uint64_t offset = offset_.load(std::memory_order_acquire);
-    for (size_t round = 0; round < MAX_BATCHES; ++round) {
-        size_t const n = port_->receive(batch_);
+    return read_batches([&](size_t const n) {
         for (size_t i = 0; i < n; ++i) {
             if (depacketizer_.sender_clock()) {
                 offset = offset_.load(std::memory_order_acquire);  // set, or cleared by a new source
@@ -343,11 +369,7 @@ auto Receiver::receive_batches(uint64_t const now_index) noexcept -> bool
                 accept(batch_[i], now_index, offset);  // the stream's own RTCP is not a refused packet
             }
         }
-        if (n < batch_.size()) {
-            return false;
-        }
-    }
-    return true;
+    });
 }
 
 void Receiver::set_gate(uint64_t const now_index, bool const backlog) noexcept
