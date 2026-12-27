@@ -39,7 +39,7 @@ time it is given, sends it through an `RtcpPort`, and parses what arrives.
 - `Destination`, `Grandmaster`, `named_grandmaster()`, `State`, `Counters` — what a stream is sent to, its ts-refclk and the grandmaster an SDP's ts-refclk names, its state and its figures; `DropReason`, `DropCounts` — why a receiver refused packets.
 - `Transport`, `ReceivePort`, `SendPort`, `PayloadRenderer` — the transport contract; `UdpTransport` (`UdpTransportOptions`), `XdpTransport` (`XdpTransportOptions`) implement it. `Refusal`, `ReceiveRefusals`, `RefusalCounter` — frames a transport refused before any receiver saw them (`Transport::receive_refusals()`). `SendPort::send_rendered_at()` accepts the packet's departure; `XdpTransport` with `XdpTransportOptions::launch_time` gives every frame a launch time (`LaunchClock`, `set_launch_lead_ns()` / `clear_launch_lead()`) within its driver's `net::LaunchWindow`, and `settle_launch_time()` puts its queue in or out of launch-time mode.
 - `RtcpPort`, `RtcpOptions` — an RTCP session's datagrams beside a stream (`Transport::open_rtcp()`), off the real-time thread.
-- `RtcpSession` — `open_sender()`, `open_receiver()`, `on_ready(now)`, `tick(now)`, `close()`, `stats()`, `set_timebase()`; `RtcpSessionOptions` (CNAME, receiver DSCP, a sender's `SenderReports`, the RFC 3550 cadence, `on_sender_report`, and the `on_receiver_report`, `on_bye` and `on_cname_changed` events), `RtcpStats`.
+- `RtcpSession` — `open_sender()`, `open_receiver()`, `on_ready(now)`, `tick(now)`, `close()`, `stats()`, `set_timebase()`; `RtcpSessionOptions` (CNAME, receiver DSCP, a sender's `SenderReports`, the RFC 3550 cadence, `on_sender_report`, and the `on_receiver_report`, `on_bye`, `on_cname_changed` and `on_peer_changed` events), `RtcpStats` (with a unicast peer's `PeerState`, AES67-2023 Clause 6.3).
 - `SenderReportTime`, `sender_clock_offset()` — a received SR's (RTP timestamp, PTP time) pair, and the RTP offset it gives a sender-clocked stream in a clock domain.
 - `RtcpCadence` — when a receiver's next report goes; `Rfc3550Interval` implements RFC 3550 Section 6.3.1.
 - `SendState`, `ReceiveState` — what a sender and a receiver publish for their session.
@@ -87,7 +87,7 @@ auto receive(std::string_view interface, sdp::Session const& session) -> Status
 - `padl/aes67/aes67_udp_transport.hpp` — `UdpTransport`.
 - `padl/aes67/aes67_xdp_transport.hpp` — `XdpTransport`, `XdpTransportOptions`.
 - `padl/aes67/aes67_socket.hpp` — `InterfaceInfo`, `find_interface()`, `PKTINFO_SPACE`, `open_receive_socket()`, `open_send_socket()`, `open_rtcp_socket()`, `RtcpSockets`.
-- `padl/aes67/aes67_rtcp.hpp` — `RtcpSession`, `RtcpSessionOptions`, `RtcpStats`, `RtcpCadence`, `Rfc3550Interval`, `SenderReportTime`, `sender_clock_offset()`.
+- `padl/aes67/aes67_rtcp.hpp` — `RtcpSession`, `RtcpSessionOptions`, `RtcpStats`, `PeerState`, `RtcpCadence`, `Rfc3550Interval`, `SenderReportTime`, `sender_clock_offset()`.
 - `padl/aes67/aes67_error.hpp` — `Aes67Error`.
 - `padl/aes67/aes67_test_support.hpp` — `LoopTransport` (and its frame ports, `FrameRx` and `FrameTx`, under `frame_ports`), `PatternSource`, `RecordingSink`, crafted sessions and packets, for tests.
 
