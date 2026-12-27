@@ -15,6 +15,7 @@
 #include "padl/rtp/rtp_rtcp_interval.hpp"
 #include "padl/rtp/rtp_rtcp_packet.hpp"
 #include "padl/sdp/sdp_session.hpp"
+#include "statusbar/ip/ip_ipv4_address.hpp"
 #include "statusbar/itc/itc_seqlock_value.hpp"
 #include "statusbar/sg14/inplace_function.h"
 #include "statusbar/status/status.hpp"
@@ -83,6 +84,15 @@ using RtcpEventHandler = statusbar::sg14::inplace_function<void(), 32>;
 [[nodiscard]] auto sender_clock_offset(
     SenderReportTime const& report, mediaclock::Timebase const& timebase, uint32_t sample_rate) noexcept -> std::optional<uint32_t>;
 
+/// A unicast session's peer (the one host its reports go to) as its RTCP shows it (AES67-2023 Clause 6.3).
+enum class PeerState : uint8_t
+{
+    unknown,    ///< a group session, or nothing received from the peer yet
+    present,    ///< reported within RtcpSession::PEER_TIMEOUT_NS
+    left,       ///< its BYE (RFC 3550 Section 6.6)
+    timed_out,  ///< silent for RtcpSession::PEER_TIMEOUT_NS (RFC 3550 Section 6.3.5)
+};
+
 /// What a session has seen and done. "Remote" is the other end: for a sender, the latest report
 /// block about its stream (any receiver's); for a receiver, the stream's sender.
 struct RtcpStats
@@ -107,6 +117,9 @@ struct RtcpStats
     /// Receiver: the clock the ts-refclk of that SR's IPMX Info Block names (VSF TR-10-1 Section 8.7), set with remote_sr;
     /// nullopt when the block gives no ts-refclk.
     std::optional<sdp::PtpReference> remote_reference;
+    PeerState peer{PeerState::unknown};  ///< a unicast session's peer; never reset by reset_stats()
+    /// The one host a unicast session's reports go to, from its opening; nullopt for a group.
+    std::optional<statusbar::ip::IPv4Address> peer_address;
 };
 
 /// When a sender's SRs go.
@@ -131,11 +144,14 @@ struct RtcpSessionOptions
     RtcpEventHandler on_receiver_report;
     RtcpEventHandler on_bye;            ///< each BYE naming the remote (RFC 3550 Section 6.6); may be empty
     RtcpEventHandler on_cname_changed;  ///< RtcpStats::remote_cname changed (RFC 3550 Section 6.5.1); may be empty
+    RtcpEventHandler on_peer_changed;   ///< RtcpStats::peer changed; may be empty
 };
 
 class RtcpSession
 {
   public:
+    /// Nanoseconds a millisecond.
+    static constexpr uint64_t NS_PER_MS = 1'000'000;
     /// RFC 3550 Section 6.2's fixed minimum, which a receiver (not an active sender) keeps.
     static constexpr uint32_t RECEIVER_INTERVAL_MS = 5000;
     /// An rfc3550 sender's minimum (Tmin): a chosen 1 s, under RFC 3550 Section 6.2's fixed 5 s.
@@ -148,6 +164,12 @@ class RtcpSession
     static constexpr uint32_t REPORT_SPACING_US = 10'000;
     /// Datagrams one poll reads at most.
     static constexpr size_t BATCH = 8;
+    /// A unicast peer silent this long has timed out: RFC 3550 Section 6.3.5's five deterministic intervals at the
+    /// 5 s minimum, within AES67-2023 Clause 6.3's 60 s.
+    static constexpr uint64_t PEER_TIMEOUT_NS = 5 * uint64_t{RECEIVER_INTERVAL_MS} * NS_PER_MS;
+    /// The most silence one gap between two ticks counts, so a PTP step is no long silence: a session ticks at least
+    /// once a report interval, at most 1.5 x 5 s / (e - 3/2) (RFC 3550 Section 6.3.1).
+    static constexpr uint64_t MAX_SILENT_STEP_NS = 2 * uint64_t{RECEIVER_INTERVAL_MS} * NS_PER_MS;
 
     enum class Role : uint8_t
     {
@@ -178,10 +200,13 @@ class RtcpSession
     /// The port's descriptor to poll, or -1: tick() then receives.
     [[nodiscard]] auto fd() const noexcept -> int;
     /// Read and parse what has arrived; `now_ns` is the PTP time. A receiver reads only its stream's source's RTCP.
+    /// A unicast session's peer is present again on its next report: a receiver's on the stream's SR, a sender's on an
+    /// RR or a block on its stream from the peer's address; a compound with a BYE is none.
     void on_ready(uint64_t now_ns) noexcept;
     /// Send the report that is due by `now_ns` (PTP), and receive when fd() is -1. A sender's SR goes once the packet
     /// before its own on the grid has left; one whose packet left first is passed over. A sender's SSRC last seen
-    /// sending that is gone (stopped, or replaced by a new run's) gets its BYE now. Tick as next_wake_ns() asks.
+    /// sending that is gone (stopped, or replaced by a new run's) gets its BYE now. A present unicast peer silent for
+    /// PEER_TIMEOUT_NS times out (a sender's counts only while it sends). Tick as next_wake_ns() asks.
     void tick(uint64_t now_ns) noexcept;
     /// A sender's clock domain (null, the default: the packet's time is the sender's clock, PTP or a member
     /// interface's): each SR maps its packet's time to PTP time through it and reports the measured rate; none while
@@ -208,7 +233,13 @@ class RtcpSession
         uint64_t sent_ns{0};
     };
 
-    RtcpSession(Role role, Sender* sender, Receiver const* receiver, std::unique_ptr<RtcpPort> port, RtcpSessionOptions options);
+    RtcpSession(
+        Role role,
+        Sender* sender,
+        Receiver const* receiver,
+        std::unique_ptr<RtcpPort> port,
+        std::optional<statusbar::ip::IPv4Address> peer,
+        RtcpSessionOptions options);
     /// The stream's format: the sender's, else the receiver's.
     [[nodiscard]] static auto format_for(Sender const* sender, Receiver const* receiver) noexcept -> StreamFormat const&;
 
@@ -266,13 +297,30 @@ class RtcpSession
     void notify_cname(std::string_view cname);
     /// A BYE from the remote: counted, and on_bye told.
     void notify_bye() noexcept;
+    /// A sender's unicast peer from `compound`, sent by `reporter` from `source`: present on its report (`reported`, no
+    /// BYE); left on a BYE from its address naming the SSRC it last reported under or the remote's.
+    void follow_receiver(
+        rtp::RtcpCompound const& compound,
+        uint32_t reporter,
+        statusbar::ip::IPv4Address const& source,
+        bool reported,
+        uint64_t now_ns) noexcept;
+    /// A report from the unicast peer at `now_ns`: present, its silence restarted.
+    void notify_peer(uint64_t now_ns) noexcept;
+    /// A unicast peer's BYE: left; a group's session has no peer.
+    void leave_peer() noexcept;
+    /// A present unicast peer silent for PEER_TIMEOUT_NS by `now_ns` timed out; a sender not sending counts no silence.
+    void check_peer(uint64_t now_ns) noexcept;
+    /// RtcpStats::peer to `state`, and on_peer_changed told when it changed.
+    void set_peer(PeerState state) noexcept;
     /// Whether a datagram from `source` is the session's to read: a sender's from anyone, a receiver's only from its
     /// stream's source (ReceiveState::source), since its SRs drive the stream's clock.
     [[nodiscard]] auto from_peer(statusbar::ip::IPv4Address const& source) const noexcept -> bool;
-    void handle(std::span<uint8_t const> datagram, uint64_t now_ns) noexcept;
+    void handle(std::span<uint8_t const> datagram, statusbar::ip::IPv4Address const& source, uint64_t now_ns) noexcept;
     /// The Info Block for the sender's current inputs (rebuilt when its version or the rate changes).
     void refresh_info_block(uint32_t measured_sample_rate);
-    void handle_as_sender(rtp::RtcpCompound const& compound, uint32_t reporter, uint64_t now_ns) noexcept;
+    void handle_as_sender(
+        rtp::RtcpCompound const& compound, uint32_t reporter, statusbar::ip::IPv4Address const& source, uint64_t now_ns) noexcept;
     /// A sender's view of `compound`'s SR and RR from `reporter`: counted, their block on its stream applied. Whether
     /// either was an RR or carried that block (on_receiver_report).
     [[nodiscard]] auto apply_reports(rtp::RtcpCompound const& compound, uint32_t reporter, uint64_t now_ns) noexcept -> bool;
@@ -290,10 +338,13 @@ class RtcpSession
     statusbar::itc::SeqlockValue<mediaclock::Timebase> const* timebase_{nullptr};
     uint32_t own_ssrc_{0};      ///< a receiver's
     uint32_t sending_ssrc_{0};  ///< a sender's, as its last tick saw it sending (0: not sending)
+    uint32_t peer_ssrc_{0};     ///< a sender's: the SSRC its unicast peer last reported under
     bool stopped_bye_{false};   ///< a sender's BYE went for a stop, and it has not sent since
     uint32_t sample_rate_{48000};
     uint64_t minimum_ns_{0};  ///< a receiver's cadence's Tmin, for re-arming after a PTP step
     uint64_t next_report_ns_{0};
+    uint64_t peer_silent_ns_{0};   ///< since the peer last reported (or a sender last sent)
+    uint64_t peer_checked_ns_{0};  ///< the last check_peer()'s or report's time
 
     // Sender: the run the SRs follow and the packet the next one names.
     uint64_t report_stride_{0};  ///< frames between SRs: int(10 ms / ptime) packets

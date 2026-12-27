@@ -18,8 +18,6 @@ namespace padl::aes67 {
 
 namespace {
 
-constexpr uint64_t NS_PER_MS = 1'000'000;
-
 /// `handler`, when one is set.
 void notify(RtcpEventHandler const& handler)
 {
@@ -50,6 +48,12 @@ auto default_cadence(StreamFormat const& format, uint64_t const minimum_ns, bool
     };
     std::random_device random;
     return std::make_unique<Rfc3550Interval>(params, random());
+}
+
+/// The one host a session with `rtcp` reports to: its unicast destination; nullopt for a group.
+[[nodiscard]] auto unicast_peer(RtcpOptions const& rtcp) noexcept -> std::optional<statusbar::ip::IPv4Address>
+{
+    return rtcp.destination.address.is_multicast() ? std::nullopt : std::optional{rtcp.destination.address};
 }
 
 /// The options a session accepts: a CNAME of at most 255 bytes (RFC 3550 Section 6.5).
@@ -119,7 +123,8 @@ auto RtcpSession::open_sender(Sender& sender, Transport& transport, RtcpSessionO
     if (!port) {
         return statusbar::failure(port.error());
     }
-    return std::unique_ptr<RtcpSession>{new RtcpSession{Role::sender, &sender, nullptr, std::move(*port), std::move(options)}};
+    return std::unique_ptr<RtcpSession>{
+        new RtcpSession{Role::sender, &sender, nullptr, std::move(*port), unicast_peer(*rtcp), std::move(options)}};
 }
 
 auto RtcpSession::open_receiver(Receiver const& receiver, Transport& transport, RtcpSessionOptions options)
@@ -136,7 +141,8 @@ auto RtcpSession::open_receiver(Receiver const& receiver, Transport& transport, 
     if (!port) {
         return statusbar::failure(port.error());
     }
-    return std::unique_ptr<RtcpSession>{new RtcpSession{Role::receiver, nullptr, &receiver, std::move(*port), std::move(options)}};
+    return std::unique_ptr<RtcpSession>{
+        new RtcpSession{Role::receiver, nullptr, &receiver, std::move(*port), unicast_peer(*rtcp), std::move(options)}};
 }
 
 RtcpSession::RtcpSession(
@@ -144,6 +150,7 @@ RtcpSession::RtcpSession(
     Sender* const sender,
     Receiver const* const receiver,
     std::unique_ptr<RtcpPort> port,
+    std::optional<statusbar::ip::IPv4Address> const peer,
     RtcpSessionOptions options)
     : role_{role}
     , sender_{sender}
@@ -154,6 +161,7 @@ RtcpSession::RtcpSession(
     , minimum_ns_{uint64_t{role == Role::sender ? SENDER_INTERVAL_MS : RECEIVER_INTERVAL_MS} * NS_PER_MS}
     , report_stride_{report_stride(format_for(sender, receiver))}
 {
+    stats_.peer_address = peer;
     if (ipmx()) {
         hold_ = sender_->hold_reports();
     }
@@ -256,6 +264,7 @@ void RtcpSession::tick(uint64_t const now_ns) noexcept
         on_ready(now_ns);
     }
     notify_sending();
+    check_peer(now_ns);
     if (ipmx()) {
         send_due_report(now_ns);
     } else {
@@ -502,7 +511,7 @@ void RtcpSession::on_ready(uint64_t const now_ns) noexcept
         size_t const n = port_->receive(batch);
         for (size_t i = 0; i < n; ++i) {
             if (from_peer(batch[i].source.address)) {
-                handle(batch[i].payload, now_ns);
+                handle(batch[i].payload, batch[i].source.address, now_ns);
             }
         }
         if (n < batch.size()) {
@@ -520,7 +529,8 @@ auto RtcpSession::from_peer(statusbar::ip::IPv4Address const& source) const noex
     return !stream_source.is_unspecified() && source == stream_source;
 }
 
-void RtcpSession::handle(std::span<uint8_t const> const datagram, uint64_t const now_ns) noexcept
+void RtcpSession::handle(
+    std::span<uint8_t const> const datagram, statusbar::ip::IPv4Address const& source, uint64_t const now_ns) noexcept
 {
     auto const compound = rtp::parse_rtcp(datagram);
     if (!compound || (!compound->sr && !compound->rr)) {
@@ -532,15 +542,20 @@ void RtcpSession::handle(std::span<uint8_t const> const datagram, uint64_t const
         return;  // our own, looped back by the group
     }
     if (role_ == Role::sender) {
-        handle_as_sender(*compound, reporter, now_ns);
+        handle_as_sender(*compound, reporter, source, now_ns);
     } else {
         handle_as_receiver(*compound, now_ns);
     }
 }
 
-void RtcpSession::handle_as_sender(rtp::RtcpCompound const& compound, uint32_t const reporter, uint64_t const now_ns) noexcept
+void RtcpSession::handle_as_sender(
+    rtp::RtcpCompound const& compound,
+    uint32_t const reporter,
+    statusbar::ip::IPv4Address const& source,
+    uint64_t const now_ns) noexcept
 {
     bool const reported = apply_reports(compound, reporter, now_ns);
+    follow_receiver(compound, reporter, source, reported, now_ns);
     if (compound.sdes && compound.sdes->ssrc == stats_.remote_ssrc && reporter == stats_.remote_ssrc) {
         notify_cname(compound.sdes->cname);
     }
@@ -604,8 +619,12 @@ void RtcpSession::handle_as_receiver(rtp::RtcpCompound const& compound, uint64_t
 {
     ReceiveState const state = receiver_->receive_state();
     // Before the stream's first packet an SR from its source filter's address is the sender's.
-    if (compound.sr && (!state.valid || compound.sr->ssrc == state.ssrc)) {
+    bool const stream_sr = compound.sr && (!state.valid || compound.sr->ssrc == state.ssrc);
+    if (stream_sr) {
         notify_stream_sr(*compound.sr, now_ns);
+    }
+    if (stream_sr && !compound.bye) {
+        notify_peer(now_ns);  // from_peer(): the stream's source
     }
     if (compound.rr) {
         ++stats_.rr_received;
@@ -634,6 +653,7 @@ void RtcpSession::notify_remote(rtp::RtcpCompound const& compound, uint32_t cons
     }
     if (compound.bye && compound.bye->contains(remote)) {
         notify_bye();
+        leave_peer();
     }
 }
 
@@ -651,6 +671,71 @@ void RtcpSession::notify_bye() noexcept
     ++stats_.bye_received;
     stats_.remote_bye = true;
     notify(options_.on_bye);
+}
+
+void RtcpSession::follow_receiver(
+    rtp::RtcpCompound const& compound,
+    uint32_t const reporter,
+    statusbar::ip::IPv4Address const& source,
+    bool const reported,
+    uint64_t const now_ns) noexcept
+{
+    if (stats_.peer_address != source) {
+        return;  // a group's session, or another host
+    }
+    if (compound.bye) {
+        auto const names = [&](uint32_t const ssrc) { return ssrc != 0 && compound.bye->contains(ssrc); };
+        if (names(peer_ssrc_) || names(stats_.remote_ssrc)) {
+            set_peer(PeerState::left);
+        }
+        return;
+    }
+    if (reported) {
+        peer_ssrc_ = reporter;
+        notify_peer(now_ns);
+    }
+}
+
+void RtcpSession::leave_peer() noexcept
+{
+    if (stats_.peer_address) {
+        set_peer(PeerState::left);
+    }
+}
+
+void RtcpSession::notify_peer(uint64_t const now_ns) noexcept
+{
+    if (stats_.peer_address) {
+        peer_silent_ns_ = 0;
+        peer_checked_ns_ = now_ns;
+        set_peer(PeerState::present);
+    }
+}
+
+void RtcpSession::check_peer(uint64_t const now_ns) noexcept
+{
+    if (!stats_.peer_address) {
+        return;  // a group's session has no peer
+    }
+    // Silence adds up tick by tick, each gap at most MAX_SILENT_STEP_NS: a PTP step (a new grandmaster) is no long one.
+    uint64_t const step = now_ns > peer_checked_ns_ ? now_ns - peer_checked_ns_ : 0;
+    peer_checked_ns_ = now_ns;
+    if (role_ == Role::sender && sending_ssrc_ == 0) {
+        peer_silent_ns_ = 0;  // a sender not sending expects no report
+        return;
+    }
+    peer_silent_ns_ += std::min(step, MAX_SILENT_STEP_NS);
+    if (stats_.peer == PeerState::present && peer_silent_ns_ >= PEER_TIMEOUT_NS) {
+        set_peer(PeerState::timed_out);
+    }
+}
+
+void RtcpSession::set_peer(PeerState const state) noexcept
+{
+    if (state != stats_.peer) {
+        stats_.peer = state;
+        notify(options_.on_peer_changed);
+    }
 }
 
 void RtcpSession::notify_sender_report(rtp::RtcpSenderReport const& sr, uint64_t const now_ns) noexcept
