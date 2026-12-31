@@ -81,7 +81,7 @@ struct Connection
     /// The TTL for `group` given none: LINK_LOCAL_MULTICAST_TTL in 224.0.0.0/24, else DEFAULT_MULTICAST_TTL.
     [[nodiscard]] static constexpr auto default_ttl_for_group(statusbar::ip::IPv4Address const group) noexcept -> uint8_t
     {
-        bool const link_local = group.octet(0) == 224 && group.octet(1) == 0 && group.octet(2) == 0;
+        bool const link_local = (group.octet(0) == 224) && (group.octet(1) == 0) && (group.octet(2) == 0);
         return link_local ? LINK_LOCAL_MULTICAST_TTL : DEFAULT_MULTICAST_TTL;
     }
 
@@ -169,7 +169,7 @@ struct ReferenceClocks
     }
 
     /// Whether the level gives any ts-refclk at all.
-    [[nodiscard]] auto given() const noexcept -> bool { return !ptp.empty() || !other.empty(); }
+    [[nodiscard]] auto given() const noexcept -> bool { return (!ptp.empty()) || (!other.empty()); }
 
     auto operator==(ReferenceClocks const&) const noexcept -> bool = default;
 };

@@ -21,10 +21,10 @@ namespace {
 {
     auto const clock = session.effective_media_clock(media);
     auto const kind = clock ? clock->kind() : sdp::MediaClockKind::other;
-    if (sender_clock && kind != sdp::MediaClockKind::sender) {
+    if (sender_clock && (kind != sdp::MediaClockKind::sender)) {
         return statusbar::failure(Aes67Error::not_sender_clocked);
     }
-    if (!sender_clock && kind != sdp::MediaClockKind::direct) {
+    if ((!sender_clock) && (kind != sdp::MediaClockKind::direct)) {
         return statusbar::failure(Aes67Error::not_ptp_locked);
     }
     if (!mediaclock::PtpMediaClock::supports(media.sample_rate)) {
@@ -38,7 +38,7 @@ namespace {
     std::optional<sdp::SourceFilter> const& filter, statusbar::ip::IPv4Address const& destination) noexcept
     -> std::optional<statusbar::ip::IPv4Address>
 {
-    if (filter && (!filter->destination || *filter->destination == destination)) {
+    if (filter && ((!filter->destination) || (*filter->destination == destination))) {
         return filter->source;
     }
     return std::nullopt;
@@ -61,10 +61,10 @@ auto receive_endpoint(
     -> statusbar::StatusValue<Endpoint>
 {
     auto const& address = connection.address;
-    if (address.is_multicast() || (!address.is_unspecified() && transport.is_local_address(address))) {
+    if (address.is_multicast() || ((!address.is_unspecified()) && transport.is_local_address(address))) {
         return Endpoint{.address = address, .port = media.port};
     }
-    if (!address.is_unspecified() && statusbar::ip::parse_ipv4(session.origin_address) == address) {
+    if ((!address.is_unspecified()) && (statusbar::ip::parse_ipv4(session.origin_address) == address)) {
         return Endpoint{.address = transport.local_address(), .port = media.port};
     }
     return statusbar::failure(Aes67Error::foreign_destination);
@@ -84,7 +84,7 @@ auto receive_plan(
     }
     auto const join = matching_source(session.effective_source_filter(media), connection.address);
     auto const clock = session.effective_media_clock(media);
-    bool const offer = !join && endpoint->address != connection.address;  // c= is the sender (AES67-2023 Clause 8.5.2)
+    bool const offer = (!join) && (endpoint->address != connection.address);  // c= is the sender (AES67-2023 Clause 8.5.2)
     return ReceivePlan{
         .destination = *endpoint,
         .join_source = join,
@@ -92,7 +92,7 @@ auto receive_plan(
         .payload_type = media.payload_type,
         .max_frames = max_frames_for(media),
         .source_filter = offer ? std::optional{connection.address} : join,
-        .offset = !sender_clock && clock && clock->direct_offset ? clock->direct_offset : std::nullopt,
+        .offset = (!sender_clock) && clock && clock->direct_offset ? clock->direct_offset : std::nullopt,
         .sender_clock = sender_clock,
         .grandmaster = named_grandmaster(session.effective_clocks(media)),
     };
@@ -197,7 +197,7 @@ auto Receiver::rtcp_options_for(
         .local = {},
         .ttl = connection.effective_ttl(),
     };
-    if (media.rtcp && media.rtcp->address && !endpoint.address.is_multicast()) {
+    if (media.rtcp && media.rtcp->address && (!endpoint.address.is_multicast())) {
         // RFC 3605: the address is where reports go; they arrive here at the same port.
         options.local = {
             .address = received.address.is_multicast() ? statusbar::ip::IPv4Address{} : received.address, .port = endpoint.port};
@@ -252,7 +252,7 @@ void Receiver::drain(uint64_t const now_index) noexcept
         drain_frames(now_index);
         return;
     }
-    if (!port_ || gate_closed(now_index)) {
+    if ((!port_) || gate_closed(now_index)) {
         return;
     }
     bool const backlog = receive_batches(now_index);
@@ -278,11 +278,11 @@ auto Receiver::read_batches(PerBatch const& per_batch) noexcept -> bool
 
 void Receiver::discard_arrived() noexcept
 {
-    if (!port_ || frames_ != nullptr) {
+    if ((!port_) || (frames_ != nullptr)) {
         return;
     }
     bool any = false;
-    (void)read_batches([&any](size_t const n) { any = any || n != 0; });
+    (void)read_batches([&any](size_t const n) { any = any || (n != 0); });
     notify_port_error();
     if (any) {
         next_poll_index_ = 0;
@@ -293,7 +293,8 @@ void Receiver::discard_arrived() noexcept
 auto Receiver::gate_closed(uint64_t const now_index) const noexcept -> bool
 {
     // Skip until a packet can be there, unless the clock stepped back past the gate's horizon.
-    return next_poll_index_ != 0 && now_index < next_poll_index_ && now_index >= gate_set_at_ && !transport_.drain_every_tick();
+    return (next_poll_index_ != 0) && (now_index < next_poll_index_) && (now_index >= gate_set_at_) &&
+        (!transport_.drain_every_tick());
 }
 
 void Receiver::drain_frames(uint64_t const now_index) noexcept
@@ -397,7 +398,7 @@ void Receiver::accept(Datagram const& datagram, uint64_t const now_index, uint64
     auto const packet = rtp::parse_rtp(datagram.payload);
     auto const frames =
         packet ? depacketizer_.admit(*packet, datagram.source.address, now_index) : std::unexpected{DropReason::not_rtp};
-    if (!packet || !frames) {
+    if ((!packet) || (!frames)) {
         refuse(frames.error());
         return;
     }
@@ -428,7 +429,7 @@ void Receiver::deliver(
 {
     uint64_t const index =
         mediaclock::PtpMediaClock::index_of_rtp(packet.header.timestamp.get(), static_cast<uint32_t>(offset), now_index);
-    if (index + frames > this_drain_.newest_end) {
+    if ((index + frames) > this_drain_.newest_end) {
         this_drain_.newest_end = index + frames;
         this_drain_.newest_frames = frames;
     }

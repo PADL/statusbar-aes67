@@ -55,7 +55,7 @@ auto byte_string(std::string_view const text) -> std::string
 /// re-served SDP keeps its origin tuple byte for byte. Not held to the token rule attribute names are (detail::is_sdp_token()).
 auto origin_field(std::string_view const text, std::string_view const fallback) -> std::string_view
 {
-    bool const kept = !text.empty() && text.find_first_of(" \r\n") == std::string_view::npos;
+    bool const kept = (!text.empty()) && (text.find_first_of(" \r\n") == std::string_view::npos);
     return kept ? text : fallback;
 }
 
@@ -108,7 +108,7 @@ void write_ptime(std::string& text, uint32_t const micros, std::string_view cons
     text.append("a=").append(attribute).append(std::format(":{}", micros / 1000));
     if (uint32_t fraction = micros % 1000; fraction != 0) {
         int digits = 3;
-        while (fraction % 10 == 0) {
+        while ((fraction % 10) == 0) {
             fraction /= 10;
             --digits;
         }
@@ -187,7 +187,7 @@ void write_media_line(std::string& text, Media const& media)
 void write_fmtp(std::string& text, Media const& media)
 {
     bool const ordered = channel_order_channels(media.channel_order).has_value();
-    if (!ordered && !media.ipmx) {
+    if ((!ordered) && (!media.ipmx)) {
         return;
     }
     text += std::format("a=fmtp:{} ", media.payload_type);
@@ -206,7 +206,7 @@ void write_formats(std::string& text, Media const& media)
     }
     write_fmtp(text, media);
     write_ptime(text, media.packet_time_us);
-    if (media.max_packet_time_us && *media.max_packet_time_us != 0) {
+    if (media.max_packet_time_us && (*media.max_packet_time_us != 0)) {
         write_ptime(text, *media.max_packet_time_us, "maxptime");
     }
 }
@@ -271,7 +271,7 @@ void write_groups(std::string& text, std::span<Group const> const groups)
 void write_attributes(std::string& text, std::span<Attribute const> const attributes)
 {
     for (auto const& attribute : attributes) {
-        if (!detail::is_sdp_token(attribute.name) || is_reserved_attribute(attribute.name)) {
+        if ((!detail::is_sdp_token(attribute.name)) || is_reserved_attribute(attribute.name)) {
             continue;
         }
         auto const value = byte_string(attribute.value);
@@ -311,7 +311,7 @@ auto is_reserved_attribute(std::string_view const name) noexcept -> bool
 auto ts_refclk_value(PtpReference const& clock) -> std::string
 {
     auto const version = ptp_version_name(clock.version);
-    if ((!clock.traceable && !clock.grandmaster) || version.empty()) {
+    if (((!clock.traceable) && (!clock.grandmaster)) || version.empty()) {
         return one_line(clock.text);  // as read, or nothing
     }
     if (clock.traceable) {

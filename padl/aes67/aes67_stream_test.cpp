@@ -116,13 +116,13 @@ TEST(aes67_stream, named_grandmaster_reads_back_what_references_writes)
     clocks.ptp.push_back(second.reference());
     clocks.ptp.push_back(GRANDMASTER.reference());
     auto const named = named_grandmaster(clocks.ptp);
-    EXPECT_TRUE(named && named->identity == second.identity && named->domain == 3 && named->traceable);
+    EXPECT_TRUE(named && (named->identity == second.identity) && (named->domain == 3) && named->traceable);
     // Traceable only under its own version: an IEEE 1588 `traceable` says nothing of an IEEE 802.1AS grandmaster.
     padl::sdp::ReferenceClocks gptp = padl::sdp::ReferenceClocks::of(
         Grandmaster{.identity = GRANDMASTER.identity, .version = padl::sdp::PtpVersion::ieee802_1as}.reference());
     gptp.ptp.push_back(padl::sdp::PtpReference{.version = padl::sdp::PtpVersion::ieee1588_2008, .traceable = true});
     auto const untraced = named_grandmaster(gptp.ptp);
-    EXPECT_TRUE(untraced && untraced->version == padl::sdp::PtpVersion::ieee802_1as && !untraced->traceable);
+    EXPECT_TRUE(untraced && (untraced->version == padl::sdp::PtpVersion::ieee802_1as) && (!untraced->traceable));
 }
 
 TEST_MAIN(padl_aes67, aes67_stream_test)

@@ -25,7 +25,7 @@ namespace {
 /// packet_too_large when a packet would not fit.
 [[nodiscard]] auto check_send_format(StreamFormat const& format) noexcept -> statusbar::Status
 {
-    if (!mediaclock::PtpMediaClock::supports(format.sample_rate) || format.frames_per_packet == 0 || format.channels == 0) {
+    if ((!mediaclock::PtpMediaClock::supports(format.sample_rate)) || (format.frames_per_packet == 0) || (format.channels == 0)) {
         return statusbar::failure(Aes67Error::unsupported_format);
     }
     if (format.bytes_per_packet() > Sender::MAX_PAYLOAD) {
@@ -180,7 +180,7 @@ auto Sender::gather_from(std::span<FrameRoute const> const routes) -> statusbar:
         return frames_->gather_from(routes);
     }
     auto gathered = port_->gather_from(routes);
-    if (gathered && !routes.empty()) {
+    if (gathered && (!routes.empty())) {
         gathered_.store(true, std::memory_order_relaxed);  // its lost read at each flush from here
     }
     return gathered;
@@ -418,7 +418,7 @@ void Sender::adopt_send_offset() noexcept
 auto Sender::stepped_toward(uint32_t const target) const noexcept -> uint32_t
 {
     uint32_t const now = send_offset_now_;
-    if (send_offset_step_ == 0 || state_ != State::running) {
+    if ((send_offset_step_ == 0) || (state_ != State::running)) {
         return target;
     }
     return now < target ? std::min(now + send_offset_step_, target) : std::max(now - std::min(now, send_offset_step_), target);
@@ -436,7 +436,7 @@ void Sender::place_held() noexcept
 auto Sender::newest_due(uint64_t const now_index) noexcept -> std::optional<uint64_t>
 {
     auto const newest = schedule_.newest_due(now_index, send_offset_now_, holds_for_reports(), counters_.lost);
-    if (!newest && schedule_.clear_placed()) {
+    if ((!newest) && schedule_.clear_placed()) {
         place_held();
     }
     return newest;
@@ -465,14 +465,14 @@ auto Sender::send_packet(rtp::RtpHeader const& header) noexcept -> Sent
     bool const withhold = withholds_missing();
     PayloadRenderer const render = [this, &supply, withhold](std::span<uint8_t> const payload) noexcept {
         supply = render_payload(schedule_.next_index(), format_.frames_per_packet, payload);
-        return !withhold || supply != Supply::missing;
+        return (!withhold) || (supply != Supply::missing);
     };
     bool const sent = port_->send_rendered_at(header, payload_.size(), render, departure_ns());
     Supply const supplied = supply ? *supply : render_payload(schedule_.next_index(), format_.frames_per_packet, payload_);
     if (supplied == Supply::missing) {
         counters_.lost += format_.frames_per_packet;
     }
-    if (!supply || !withhold || supplied != Supply::missing) {  // no TX buffer: dropped, whatever its frames
+    if ((!supply) || (!withhold) || (supplied != Supply::missing)) {  // no TX buffer: dropped, whatever its frames
         return sent ? Sent::queued : Sent::dropped;
     }
     return Sent::withheld;
@@ -486,7 +486,7 @@ void Sender::flush(uint32_t const queued, uint32_t const run_ssrc) noexcept
     }
     count_flushed(queued, sent);
     report_sent(sent, run_ssrc);
-    if (sent > 0 && state_ != State::error) {
+    if ((sent > 0) && (state_ != State::error)) {
         state_ = State::running;
     }
 }
@@ -502,7 +502,7 @@ void Sender::report_sent(uint32_t const packets, uint32_t const run_ssrc) noexce
 {
     rtcp_counts_.packets += packets;
     rtcp_counts_.octets += static_cast<uint32_t>(packets * payload_.size());
-    rtcp_counts_.sent = rtcp_counts_.sent || packets != 0;
+    rtcp_counts_.sent = rtcp_counts_.sent || (packets != 0);
     send_state_.store({
         .ssrc = run_ssrc,
         .packets = rtcp_counts_.packets,
@@ -548,7 +548,7 @@ void Sender::tick_frames(uint64_t const now_index) noexcept
     if (!newest) {
         return;
     }
-    if (!run_started_ || run_first_index_ != schedule_.run_first()) {
+    if ((!run_started_) || (run_first_index_ != schedule_.run_first())) {
         start_run(schedule_.run_first());  // not held, or a hold ended before its packet: from the newest due packet
     }
     follow_send_offset();
@@ -642,14 +642,14 @@ void Sender::count_written(uint32_t const packets) noexcept
         .next_index = progress.next_index,
         .sent = progress.packets != 0,
     });
-    if (packets > 0 && state_ != State::error) {
+    if ((packets > 0) && (state_ != State::error)) {
         state_ = State::running;
     }
 }
 
 void Sender::count_port_lost(SendProgress const& progress) noexcept
 {
-    bool const same = progress.ssrc == port_lost_.ssrc && progress.first_index == port_lost_.first_index;
+    bool const same = (progress.ssrc == port_lost_.ssrc) && (progress.first_index == port_lost_.first_index);
     auto const found = static_cast<uint32_t>(progress.lost - (same ? port_lost_.lost : 0U));
     if (found >= (1U << 31U)) {
         return;  // behind the last reading: nothing new
@@ -662,7 +662,7 @@ void Sender::count_port_lost(SendProgress const& progress) noexcept
 auto Sender::run_progress() const noexcept -> SendProgress
 {
     auto const progress = frames_->progress();
-    if (progress.ssrc == ssrc() && progress.first_index == run_first_index_) {
+    if ((progress.ssrc == ssrc()) && (progress.first_index == run_first_index_)) {
         return progress;
     }
     return {.ssrc = ssrc(), .first_index = run_first_index_, .next_index = run_first_index_, .packets = 0};  // not accepted yet

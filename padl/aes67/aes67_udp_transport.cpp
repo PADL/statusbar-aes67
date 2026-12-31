@@ -124,7 +124,7 @@ class UdpSendPort final : public SendPort
         }
         std::span<uint8_t> const buffer{buffers_[queued_]};
         auto const offset = rtp::serialize_rtp_header(header, payload_length, buffer);
-        if (!offset || !render(buffer.subspan(*offset, payload_length))) {
+        if ((!offset) || (!render(buffer.subspan(*offset, payload_length)))) {
             return false;  // the slot stays free: queued_ is not advanced
         }
         enqueue(*offset + payload_length);
@@ -208,7 +208,7 @@ auto UdpTransport::open_receive_from(Endpoint const& destination, statusbar::ip:
 auto UdpTransport::open_port(Endpoint const& destination, std::optional<statusbar::ip::IPv4Address> const& source)
     -> statusbar::StatusValue<std::unique_ptr<ReceivePort>>
 {
-    if (!destination.address.is_multicast() && std::ranges::find(unicast_, destination) != unicast_.end()) {
+    if ((!destination.address.is_multicast()) && (std::ranges::find(unicast_, destination) != unicast_.end())) {
         return statusbar::failure(std::errc::address_in_use);  // one unicast receiver per address and port
     }
     // Bound to the destination address itself: a group's socket sees only that group, and a

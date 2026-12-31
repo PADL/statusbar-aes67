@@ -101,7 +101,7 @@ auto sender_clock_offset(SenderReportTime const& report, mediaclock::Timebase co
 {
     auto const clock = mediaclock::PtpMediaClock::make(sample_rate);
     int64_t const domain_ns = timebase.to_domain(static_cast<int64_t>(report.ptp_ns));
-    if (!clock || domain_ns < 0) {
+    if ((!clock) || (domain_ns < 0)) {
         return std::nullopt;
     }
     uint64_t const half_sample_ns = mediaclock::PtpMediaClock::NS_PER_SECOND / (2 * uint64_t{sample_rate});
@@ -165,7 +165,7 @@ RtcpSession::RtcpSession(
     if (ipmx()) {
         hold_ = sender_->hold_reports();
     }
-    if (!ipmx() && !options_.cadence) {
+    if ((!ipmx()) && (!options_.cadence)) {
         options_.cadence = default_cadence(format_for(sender, receiver), minimum_ns_, role_ == Role::sender);
     }
     std::random_device random;
@@ -232,11 +232,11 @@ void RtcpSession::notify_sending() noexcept
     SendState const state = sender_->send_state();
     uint32_t const sending = state.sent ? state.ssrc : 0;
     // A fixed SSRC paused resumes under itself: its BYE waits for close(), when the stream ends.
-    bool const resumes = sending == 0 && sender_->fixed_ssrc() == sending_ssrc_;
-    if (sending_ssrc_ != 0 && sending != sending_ssrc_ && !resumes) {
+    bool const resumes = (sending == 0) && (sender_->fixed_ssrc() == sending_ssrc_);
+    if ((sending_ssrc_ != 0) && (sending != sending_ssrc_) && (!resumes)) {
         bool const sent = send_bye(sending_ssrc_);
         stats_.bye_sent += sent ? 1 : 0;
-        stopped_bye_ = sent && sending == 0;  // still sending (a new SSRC): close() owes its BYE
+        stopped_bye_ = sent && (sending == 0);  // still sending (a new SSRC): close() owes its BYE
     } else if (sending != 0) {
         stopped_bye_ = false;
     }
@@ -248,7 +248,7 @@ auto RtcpSession::send_bye(uint32_t const ssrc) noexcept -> bool
     // RFC 3550 Section 6.1: a compound packet starts with a report; an empty RR needs no clock.
     rtp::RtcpWriter writer{packet_};
     writer.receiver_report(ssrc).sdes(ssrc, options_.cname).bye(ssrc);
-    if (!writer || !port_->send(writer.bytes())) {
+    if ((!writer) || (!port_->send(writer.bytes()))) {
         ++stats_.send_errors;
         return false;
     }
@@ -278,7 +278,7 @@ void RtcpSession::schedule_report(uint64_t const now_ns) noexcept
         next_report_ns_ = now_ns + options_.cadence->next_interval_ns(true);
         return;
     }
-    if (next_report_ns_ > now_ns && next_report_ns_ - now_ns > 4 * minimum_ns_) {
+    if ((next_report_ns_ > now_ns) && ((next_report_ns_ - now_ns) > (4 * minimum_ns_))) {
         next_report_ns_ = now_ns + options_.cadence->next_interval_ns(false);  // PTP stepped back
     }
     if (now_ns >= next_report_ns_) {
@@ -302,7 +302,7 @@ void RtcpSession::send_receiver_report(uint64_t const now_ns) noexcept
     rtp::RtcpWriter writer{packet_};
     write_receiver_report(writer, now_ns);
     writer.sdes(own_ssrc_, options_.cname);
-    if (!writer || !port_->send(writer.bytes())) {
+    if ((!writer) || (!port_->send(writer.bytes()))) {
         ++stats_.send_errors;
         return;
     }
@@ -326,7 +326,7 @@ auto RtcpSession::next_wake_ns(uint64_t const now_ns) const noexcept -> std::opt
         return next_report_ns_ != 0 ? std::optional{next_report_ns_} : std::nullopt;
     }
     auto const state = sending_state();
-    if (!state || state->ssrc != report_ssrc_) {
+    if ((!state) || (state->ssrc != report_ssrc_)) {
         return std::nullopt;  // nothing sending, or a run not seen yet: the next tick finds it
     }
     return now_ns + (wake_frames(*state) * mediaclock::PtpMediaClock::NS_PER_SECOND / sample_rate_);
@@ -343,17 +343,17 @@ auto RtcpSession::wake_frames(SendState const& state) const noexcept -> uint64_t
 
 auto RtcpSession::due_report(SendState const& state) noexcept -> std::optional<uint64_t>
 {
-    if (state.ssrc != report_ssrc_ || state.first_index != report_first_) {  // a new run, or its held packet moved
+    if ((state.ssrc != report_ssrc_) || (state.first_index != report_first_)) {  // a new run, or its held packet moved
         report_ssrc_ = state.ssrc;
         report_first_ = report_index_ = state.first_index;
     }
     if (state.next_index > report_index_) {  // its packet left without it: the next on the grid
         report_index_ += ((state.next_index - report_index_ + report_stride_ - 1) / report_stride_) * report_stride_;
-    } else if (report_index_ - state.next_index > 2 * report_stride_) {  // the clock went back
+    } else if ((report_index_ - state.next_index) > (2 * report_stride_)) {  // the clock went back
         report_index_ = state.next_index + report_stride_;
     }
     // Due before its packet leaves and once the one before it on the grid has (the first: while it is held).
-    bool const due = report_index_ == state.first_index || state.next_index + report_stride_ > report_index_;
+    bool const due = (report_index_ == state.first_index) || ((state.next_index + report_stride_) > report_index_);
     return due ? std::optional{report_index_} : std::nullopt;
 }
 
@@ -362,7 +362,7 @@ auto RtcpSession::send_sender_report(SendState const& state, ReportTime const& a
     rtp::RtcpWriter writer{packet_};
     write_sender_report(writer, state, at, now_ns);
     writer.sdes(state.ssrc, options_.cname);
-    if (!writer || !port_->send(writer.bytes())) {
+    if ((!writer) || (!port_->send(writer.bytes()))) {
         ++stats_.send_errors;
         return false;
     }
@@ -373,7 +373,7 @@ auto RtcpSession::send_sender_report(SendState const& state, ReportTime const& a
 auto RtcpSession::sending_state() const noexcept -> std::optional<SendState>
 {
     SendState const state = sender_->send_state();
-    if (!sender_->configured() || state.ssrc != sender_->ssrc()) {
+    if ((!sender_->configured()) || (state.ssrc != sender_->ssrc())) {
         return std::nullopt;  // not sending, or not since the last configure()
     }
     return state;
@@ -395,7 +395,7 @@ auto RtcpSession::domain_report_time(uint64_t const domain_ns, uint64_t const in
 {
     mediaclock::Timebase const timebase = timebase_->load();
     int64_t const ptp_ns = timebase.from_domain(static_cast<int64_t>(domain_ns));
-    if (!timebase.running || ptp_ns < 0) {
+    if ((!timebase.running) || (ptp_ns < 0)) {
         return std::nullopt;  // the domain's outputs are not sending
     }
     return ReportTime{
@@ -406,8 +406,8 @@ auto RtcpSession::measured_rate(double const rate_offset) const noexcept -> uint
 {
     // Kept until the rate moves a whole hertz from it, so fit noise does not churn the version.
     double const rate = static_cast<double>(sample_rate_) * (1.0 + rate_offset);
-    return (info_block_rate_ != 0 && std::fabs(rate - info_block_rate_) < 1.0) ? info_block_rate_
-                                                                               : static_cast<uint32_t>(std::llround(rate));
+    return ((info_block_rate_ != 0) && (std::fabs(rate - info_block_rate_) < 1.0)) ? info_block_rate_
+                                                                                   : static_cast<uint32_t>(std::llround(rate));
 }
 
 void RtcpSession::write_sender_report(rtp::RtcpWriter& writer, SendState const& state, ReportTime const& at, uint64_t const now_ns)
@@ -429,7 +429,7 @@ void RtcpSession::write_sender_report(rtp::RtcpWriter& writer, SendState const& 
 void RtcpSession::refresh_info_block(uint32_t const measured_sample_rate)
 {
     bool const same_inputs = info_block_version_ == sender_->info_block_version();
-    if (same_inputs && info_block_rate_ == measured_sample_rate) {
+    if (same_inputs && (info_block_rate_ == measured_sample_rate)) {
         return;
     }
     if (same_inputs) {
@@ -480,7 +480,7 @@ auto RtcpSession::report_block(ReceiveState const& state, uint64_t const now_ns)
         .dlsr = {},
     };
     block.set_loss(fraction_lost(state), static_cast<int32_t>(std::clamp<int64_t>(cumulative, -0x80'0000, 0x7F'FFFF)));
-    if (last_sr_ && last_sr_->ssrc == state.ssrc && now_ns >= last_sr_->arrival_ns) {
+    if (last_sr_ && (last_sr_->ssrc == state.ssrc) && (now_ns >= last_sr_->arrival_ns)) {
         block.lsr = last_sr_->lsr;
         block.dlsr = rtp::dlsr_from_ns(now_ns - last_sr_->arrival_ns);
     }
@@ -489,7 +489,7 @@ auto RtcpSession::report_block(ReceiveState const& state, uint64_t const now_ns)
 
 auto RtcpSession::fraction_lost(ReceiveState const& state) noexcept -> uint8_t
 {
-    if (state.ssrc != reported_ssrc_ || state.expected < prior_.expected || state.received < prior_.received) {
+    if ((state.ssrc != reported_ssrc_) || (state.expected < prior_.expected) || (state.received < prior_.received)) {
         reported_ssrc_ = state.ssrc;  // a new source, or its sequence restarted
         prior_ = {};
     }
@@ -498,7 +498,7 @@ auto RtcpSession::fraction_lost(ReceiveState const& state) noexcept -> uint8_t
     uint32_t const received_interval = state.received - prior_.received;
     prior_ = {.expected = state.expected, .received = state.received};
     int64_t const lost_interval = static_cast<int64_t>(expected_interval) - static_cast<int64_t>(received_interval);
-    return (expected_interval == 0 || lost_interval <= 0) ? 0 : static_cast<uint8_t>((lost_interval << 8) / expected_interval);
+    return ((expected_interval == 0) || (lost_interval <= 0)) ? 0 : static_cast<uint8_t>((lost_interval << 8) / expected_interval);
 }
 
 void RtcpSession::on_ready(uint64_t const now_ns) noexcept
@@ -526,14 +526,14 @@ auto RtcpSession::from_peer(statusbar::ip::IPv4Address const& source) const noex
         return true;  // any receiver of the stream may report on it
     }
     statusbar::ip::IPv4Address const stream_source = receiver_->receive_state().source;
-    return !stream_source.is_unspecified() && source == stream_source;
+    return (!stream_source.is_unspecified()) && (source == stream_source);
 }
 
 void RtcpSession::handle(
     std::span<uint8_t const> const datagram, statusbar::ip::IPv4Address const& source, uint64_t const now_ns) noexcept
 {
     auto const compound = rtp::parse_rtcp(datagram);
-    if (!compound || (!compound->sr && !compound->rr)) {
+    if ((!compound) || ((!compound->sr) && (!compound->rr))) {
         ++stats_.bad_packets;
         return;
     }
@@ -556,10 +556,10 @@ void RtcpSession::handle_as_sender(
 {
     bool const reported = apply_reports(compound, reporter, now_ns);
     follow_receiver(compound, reporter, source, reported, now_ns);
-    if (compound.sdes && compound.sdes->ssrc == stats_.remote_ssrc && reporter == stats_.remote_ssrc) {
+    if (compound.sdes && (compound.sdes->ssrc == stats_.remote_ssrc) && (reporter == stats_.remote_ssrc)) {
         notify_cname(compound.sdes->cname);
     }
-    if (compound.bye && stats_.remote_ssrc != 0 && compound.bye->contains(stats_.remote_ssrc)) {
+    if (compound.bye && (stats_.remote_ssrc != 0) && compound.bye->contains(stats_.remote_ssrc)) {
         notify_bye();
     }
     if (reported) {
@@ -608,7 +608,7 @@ auto RtcpSession::round_trip_ns(rtp::ReportBlock const& block, uint64_t const no
         return std::nullopt;  // the receiver has received no SR yet
     }
     for (auto const& sent : sent_) {
-        if (sent.sent_ns != 0 && sent.lsr == lsr) {
+        if ((sent.sent_ns != 0) && (sent.lsr == lsr)) {
             return rtp::rtt_ns(now_ns, sent.sent_ns, block.dlsr.get());
         }
     }
@@ -619,11 +619,11 @@ void RtcpSession::handle_as_receiver(rtp::RtcpCompound const& compound, uint64_t
 {
     ReceiveState const state = receiver_->receive_state();
     // Before the stream's first packet an SR from its source filter's address is the sender's.
-    bool const stream_sr = compound.sr && (!state.valid || compound.sr->ssrc == state.ssrc);
+    bool const stream_sr = compound.sr && ((!state.valid) || (compound.sr->ssrc == state.ssrc));
     if (stream_sr) {
         notify_stream_sr(*compound.sr, now_ns);
     }
-    if (stream_sr && !compound.bye) {
+    if (stream_sr && (!compound.bye)) {
         notify_peer(now_ns);  // from_peer(): the stream's source
     }
     if (compound.rr) {
@@ -648,7 +648,7 @@ void RtcpSession::notify_stream_sr(rtp::RtcpSenderReport const& sr, uint64_t con
 
 void RtcpSession::notify_remote(rtp::RtcpCompound const& compound, uint32_t const remote)
 {
-    if (compound.sdes && compound.sdes->ssrc == remote) {
+    if (compound.sdes && (compound.sdes->ssrc == remote)) {
         notify_cname(compound.sdes->cname);
     }
     if (compound.bye && compound.bye->contains(remote)) {
@@ -659,7 +659,7 @@ void RtcpSession::notify_remote(rtp::RtcpCompound const& compound, uint32_t cons
 
 void RtcpSession::notify_cname(std::string_view const cname)
 {
-    if (cname.empty() || cname == stats_.remote_cname) {
+    if (cname.empty() || (cname == stats_.remote_cname)) {
         return;  // an SDES without a CNAME item says nothing of it
     }
     stats_.remote_cname.assign(cname);
@@ -684,7 +684,7 @@ void RtcpSession::follow_receiver(
         return;  // a group's session, or another host
     }
     if (compound.bye) {
-        auto const names = [&](uint32_t const ssrc) { return ssrc != 0 && compound.bye->contains(ssrc); };
+        auto const names = [&](uint32_t const ssrc) { return (ssrc != 0) && compound.bye->contains(ssrc); };
         if (names(peer_ssrc_) || names(stats_.remote_ssrc)) {
             set_peer(PeerState::left);
         }
@@ -720,12 +720,12 @@ void RtcpSession::check_peer(uint64_t const now_ns) noexcept
     // Silence adds up tick by tick, each gap at most MAX_SILENT_STEP_NS: a PTP step (a new grandmaster) is no long one.
     uint64_t const step = now_ns > peer_checked_ns_ ? now_ns - peer_checked_ns_ : 0;
     peer_checked_ns_ = now_ns;
-    if (role_ == Role::sender && sending_ssrc_ == 0) {
+    if ((role_ == Role::sender) && (sending_ssrc_ == 0)) {
         peer_silent_ns_ = 0;  // a sender not sending expects no report
         return;
     }
     peer_silent_ns_ += std::min(step, MAX_SILENT_STEP_NS);
-    if (stats_.peer == PeerState::present && peer_silent_ns_ >= PEER_TIMEOUT_NS) {
+    if ((stats_.peer == PeerState::present) && (peer_silent_ns_ >= PEER_TIMEOUT_NS)) {
         set_peer(PeerState::timed_out);
     }
 }

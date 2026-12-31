@@ -29,7 +29,7 @@ namespace {
         return datagram.size();
     }
     size_t const pad = datagram.back();  // counts the padding octets, itself included
-    if (pad == 0 || pad > datagram.size() - start) {
+    if ((pad == 0) || (pad > (datagram.size() - start))) {
         return std::nullopt;
     }
     return datagram.size() - pad;
@@ -58,7 +58,7 @@ auto parse_rtp(std::span<uint8_t const> const datagram) noexcept -> std::optiona
     RtpPacket packet{};
     statusbar::BufferDeserializerBuilder reader{datagram};
     reader.parse(&packet.header);
-    if (!reader || packet.header.version() != RtpHeader::VERSION || !parse_payload(reader, datagram, packet)) {
+    if ((!reader) || (packet.header.version() != RtpHeader::VERSION) || (!parse_payload(reader, datagram, packet))) {
         return std::nullopt;
     }
     return packet;
@@ -67,7 +67,7 @@ auto parse_rtp(std::span<uint8_t const> const datagram) noexcept -> std::optiona
 auto serialize_rtp_header(RtpHeader const& header, size_t const payload_length, std::span<uint8_t> const datagram) noexcept
     -> std::optional<size_t>
 {
-    if (datagram.size() < RtpHeader::LENGTH || datagram.size() - RtpHeader::LENGTH < payload_length) {
+    if ((datagram.size() < RtpHeader::LENGTH) || ((datagram.size() - RtpHeader::LENGTH) < payload_length)) {
         return std::nullopt;
     }
     RtpHeader fixed = header;

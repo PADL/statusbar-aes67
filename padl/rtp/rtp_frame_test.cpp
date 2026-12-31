@@ -284,16 +284,16 @@ TEST(rtp_frame, parses_an_eight_channel_packet_of_48_frames)
     EXPECT_EQ(frame.size(), size_t{1206});
     auto const parsed = parse_rtp_frame(frame);
     EXPECT_TRUE(parsed.has_value());
-    EXPECT_TRUE(parsed && parsed->addressing.destination_address == (ip::IPv4Address{239, 200, 163, 140}));
-    EXPECT_TRUE(parsed && parsed->addressing.source_port == 5004 && parsed->addressing.destination_port == 5004);
-    EXPECT_TRUE(parsed && parsed->packet.header.payload_type() == 99 && parsed->packet.payload.size() == 1152);
+    EXPECT_TRUE(parsed && (parsed->addressing.destination_address == (ip::IPv4Address{239, 200, 163, 140})));
+    EXPECT_TRUE(parsed && (parsed->addressing.source_port == 5004) && (parsed->addressing.destination_port == 5004));
+    EXPECT_TRUE(parsed && (parsed->packet.header.payload_type() == 99) && (parsed->packet.payload.size() == 1152));
 }
 
 TEST(rtp_frame, parses_a_packet_of_the_largest_payload_a_frame_carries)
 {
     auto const parsed = parse_rtp_frame(eight_channel_frame(1500 - 20 - 8 - RtpHeader::LENGTH));
     EXPECT_TRUE(parsed.has_value());
-    EXPECT_TRUE(parsed && parsed->packet.payload.size() == size_t{1460});
+    EXPECT_TRUE(parsed && (parsed->packet.payload.size() == size_t{1460}));
 }
 
 TEST(rtp_frame, refuses_a_frame_cut_short_by_a_one_kib_receive_buffer)
@@ -319,7 +319,7 @@ TEST(rtp_frame, a_patched_header_template_is_the_serialized_frame)
         std::vector<uint8_t> patched(1600);
         EXPECT_TRUE(t && t->write(header.sequence.get(), header.timestamp.get(), header.ssrc.get(), patched));
         std::ranges::copy(payload, patched.begin() + static_cast<std::ptrdiff_t>(t ? t->length : 0));
-        EXPECT_TRUE(length && t && *length == t->length + payload.size());
+        EXPECT_TRUE(length && t && (*length == (t->length + payload.size())));
         EXPECT_TRUE(length && std::ranges::equal(std::span{patched}.first(*length), std::span{expected}.first(*length)));
     }
 }
@@ -330,15 +330,15 @@ TEST(rtp_frame, a_header_template_names_where_sequence_timestamp_and_ssrc_go)
     EXPECT_TRUE(parsed.has_value());
     auto addressing = parsed->addressing;
     auto const untagged = frame_header_template(addressing, 96, 1152);
-    EXPECT_TRUE(untagged && untagged->length == 54 && untagged->sequence_offset == 44);
-    EXPECT_TRUE(untagged && untagged->timestamp_offset == 46 && untagged->ssrc_offset == 50);
+    EXPECT_TRUE(untagged && (untagged->length == 54) && (untagged->sequence_offset == 44));
+    EXPECT_TRUE(untagged && (untagged->timestamp_offset == 46) && (untagged->ssrc_offset == 50));
     // The varying fields are zero; the rest is a packet's.
     EXPECT_TRUE(untagged && std::ranges::all_of(untagged->header().subspan(44, 10), [](uint8_t b) { return b == 0; }));
-    EXPECT_TRUE(untagged && untagged->header()[42] == 0x80 && untagged->header()[43] == 96);
+    EXPECT_TRUE(untagged && (untagged->header()[42] == 0x80) && (untagged->header()[43] == 96));
     addressing.vlan = ieee::VlanTag{100, false, 5};
     auto const tagged = frame_header_template(addressing, 96, 1152);
-    EXPECT_TRUE(tagged && tagged->length == 58 && tagged->sequence_offset == 48);
-    EXPECT_TRUE(tagged && tagged->timestamp_offset == 50 && tagged->ssrc_offset == 54);
+    EXPECT_TRUE(tagged && (tagged->length == 58) && (tagged->sequence_offset == 48));
+    EXPECT_TRUE(tagged && (tagged->timestamp_offset == 50) && (tagged->ssrc_offset == 54));
 }
 
 TEST(rtp_frame, a_header_template_refuses_what_serialize_refuses)
@@ -350,7 +350,7 @@ TEST(rtp_frame, a_header_template_refuses_what_serialize_refuses)
     // A buffer shorter than the headers is left alone.
     auto const t = frame_header_template(parsed->addressing, 96, 4);
     std::vector<uint8_t> small(53, 0xEE);
-    EXPECT_TRUE(t && !t->write(1, 2, 3, small));
+    EXPECT_TRUE(t && (!t->write(1, 2, 3, small)));
     EXPECT_TRUE(std::ranges::all_of(small, [](uint8_t b) { return b == 0xEE; }));
 }
 

@@ -97,7 +97,7 @@ struct SrpTSpec
 [[nodiscard]] constexpr auto srp_tspec(StreamFormat const& format, SrClass const sr_class = SrClass::a) noexcept -> SrpTSpec
 {
     uint64_t const packet = uint64_t{format.frames_per_packet} * 1'000'000;
-    if (packet == 0 || format.bytes_per_packet() == 0) {
+    if ((packet == 0) || (format.bytes_per_packet() == 0)) {
         return {};
     }
     uint64_t const interval = uint64_t{format.sample_rate} * sr_class_interval_us(sr_class);
@@ -112,7 +112,7 @@ struct SrpTSpec
 [[nodiscard]] constexpr auto multicast_mac_aliases(
     statusbar::ip::IPv4Address const& a, statusbar::ip::IPv4Address const& b) noexcept -> bool
 {
-    return a.is_multicast() && b.is_multicast() && rtp::multicast_mac(a) == rtp::multicast_mac(b);
+    return a.is_multicast() && b.is_multicast() && (rtp::multicast_mac(a) == rtp::multicast_mac(b));
 }
 
 /// The media at `media_index`, its formats reordered to prefer `encoding` (else the primary, which
@@ -134,7 +134,7 @@ struct SrpTSpec
     if (media.encoding != format.encoding) {
         return statusbar::failure(Aes67Error::encoding_mismatch);
     }
-    if (media.channels != format.channels || media.sample_rate != format.sample_rate) {
+    if ((media.channels != format.channels) || (media.sample_rate != format.sample_rate)) {
         return statusbar::failure(Aes67Error::format_mismatch);
     }
     return statusbar::success();
@@ -151,7 +151,7 @@ struct SrpTSpec
 inline void fill_silence(sdp::Encoding const encoding, std::span<uint8_t> const out) noexcept
 {
     uint32_t const word = silence_word(encoding);
-    if (word == 0 || out.size() < sizeof(word)) {
+    if ((word == 0) || (out.size() < sizeof(word))) {
         statusbar::span_zero(out);
         return;
     }
@@ -221,9 +221,9 @@ struct Grandmaster
 [[nodiscard]] inline auto named_grandmaster(std::span<sdp::PtpReference const> const references) -> std::optional<Grandmaster>
 {
     for (auto const& r : references) {
-        if (r.grandmaster && r.version != sdp::PtpVersion::other) {
-            bool const traceable =
-                std::ranges::any_of(references, [&r](sdp::PtpReference const& t) { return t.traceable && t.version == r.version; });
+        if (r.grandmaster && (r.version != sdp::PtpVersion::other)) {
+            bool const traceable = std::ranges::any_of(
+                references, [&r](sdp::PtpReference const& t) { return t.traceable && (t.version == r.version); });
             return Grandmaster{.identity = *r.grandmaster, .domain = r.domain, .version = r.version, .traceable = traceable};
         }
     }

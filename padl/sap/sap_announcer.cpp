@@ -46,8 +46,8 @@ auto announcement_ttl(sdp::Session const& session, uint8_t const fallback) noexc
 {
     auto const from = statusbar::net::ipv4_sockaddr_in(origin, 0);
     auto const to = statusbar::net::ipv4_sockaddr_in(destination, port);
-    if (::bind(fd, statusbar::net::sockaddr_cast(from), sizeof(from)) != 0 ||
-        ::connect(fd, statusbar::net::sockaddr_cast(to), sizeof(to)) != 0) {
+    if ((::bind(fd, statusbar::net::sockaddr_cast(from), sizeof(from)) != 0) ||
+        (::connect(fd, statusbar::net::sockaddr_cast(to), sizeof(to)) != 0)) {
         return statusbar::failure(statusbar::net::errno_code());
     }
     return statusbar::success();
@@ -145,7 +145,7 @@ auto SapAnnouncer::withdraw_all() -> statusbar::StatusValue<size_t>
 void SapAnnouncer::tick(int64_t const now_ns)
 {
     for (auto& entry : entries_) {
-        if (entry.due || now_ns >= entry.next_ns) {
+        if (entry.due || (now_ns >= entry.next_ns)) {
             (void)send(false, entry);  // a refused announcement goes again at the next interval
             entry.due = false;
             entry.next_ns = now_ns + INTERVAL_NS;
@@ -163,8 +163,8 @@ auto SapAnnouncer::send(bool const deletion, Entry const& entry) -> statusbar::S
     }
     // one socket announces every session, so its TTL is set for each
     int const ttl = entry.ttl;
-    if (::setsockopt(fd_.get(), IPPROTO_IP, multicast_ ? IP_MULTICAST_TTL : IP_TTL, &ttl, sizeof(ttl)) != 0 ||
-        ::send(fd_.get(), packet_.data(), *length, MSG_DONTWAIT) < 0) {
+    if ((::setsockopt(fd_.get(), IPPROTO_IP, multicast_ ? IP_MULTICAST_TTL : IP_TTL, &ttl, sizeof(ttl)) != 0) ||
+        (::send(fd_.get(), packet_.data(), *length, MSG_DONTWAIT) < 0)) {
         return statusbar::failure(statusbar::net::errno_code());
     }
     return statusbar::success();

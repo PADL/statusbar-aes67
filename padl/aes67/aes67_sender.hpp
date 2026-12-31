@@ -167,7 +167,7 @@ class Sender
     /// domain; nullopt without one, or for IEEE 802.1AS.
     [[nodiscard]] auto clock_domain() const noexcept -> std::optional<uint8_t>
     {
-        bool const ptpv2 = grandmaster_ && grandmaster_->version != sdp::PtpVersion::ieee802_1as;
+        bool const ptpv2 = grandmaster_ && (grandmaster_->version != sdp::PtpVersion::ieee802_1as);
         return ptpv2 ? std::optional{grandmaster_->domain} : std::nullopt;
     }
 
@@ -266,7 +266,7 @@ class Sender
     [[nodiscard]] auto lost_elsewhere() const noexcept -> uint64_t { return lost_elsewhere_; }
     /// Whether its port sends the packets rendered for it now (SendPort::sends_rendered()); true with none. The ticking
     /// thread.
-    [[nodiscard]] auto sends_rendered() const noexcept -> bool { return port_ == nullptr || port_->sends_rendered(); }
+    [[nodiscard]] auto sends_rendered() const noexcept -> bool { return (port_ == nullptr) || port_->sends_rendered(); }
     /// Why the transport refused the last configure(), or why it cannot send (Transport::send_error(), else a frame
     /// port's FrameSend::error(), seen by the last tick), for State::error.
     [[nodiscard]] auto error() const noexcept -> std::error_code { return error_; }
@@ -319,7 +319,7 @@ class Sender
     [[nodiscard]] auto stream_error() const noexcept -> std::error_code
     {
         auto const error = transport_.send_error();
-        return error || frames_ == nullptr ? error : frames_->error();
+        return error || (frames_ == nullptr) ? error : frames_->error();
     }
     /// Adopts `port` as the stream's, and a frame port's start lead.
     void adopt_port(std::unique_ptr<SendPort> port) noexcept;

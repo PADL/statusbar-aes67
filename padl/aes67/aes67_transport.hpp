@@ -49,7 +49,7 @@ struct Datagram
 /// of 192 to 223, which RTP payload types never use there (RFC 5761 Section 4).
 [[nodiscard]] constexpr auto is_multiplexed_rtcp(std::span<uint8_t const> const datagram) noexcept -> bool
 {
-    return datagram.size() >= 2 && (datagram[0] >> 6U) == 2 && datagram[1] >= 192 && datagram[1] <= 223;
+    return (datagram.size() >= 2) && ((datagram[0] >> 6U) == 2) && (datagram[1] >= 192) && (datagram[1] <= 223);
 }
 
 /// Why a transport refused a received frame before any receiver saw it.

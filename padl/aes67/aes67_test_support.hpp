@@ -157,7 +157,7 @@ class LoopTransport final : public Transport
             ++transport.receives;
             held.clear();
             size_t n = 0;
-            while (n < out.size() && !transport.queue.empty()) {
+            while ((n < out.size()) && (!transport.queue.empty())) {
                 auto packet = std::move(transport.queue.front());
                 transport.queue.pop_front();
                 if (packet.destination != destination) {
@@ -193,7 +193,7 @@ class LoopTransport final : public Transport
             }
             std::vector<uint8_t> bytes(rtp::RtpHeader::LENGTH + payload_length);
             auto const offset = rtp::serialize_rtp_header(header, payload_length, bytes);
-            if (!offset || !render(std::span{bytes}.subspan(*offset, payload_length))) {
+            if ((!offset) || (!render(std::span{bytes}.subspan(*offset, payload_length)))) {
                 return false;
             }
             transport.queue.push_back({destination, std::move(bytes), transport.vlan});
@@ -337,8 +337,8 @@ class LoopTransport final : public Transport
             auto const packet = rtp::parse_rtp(bytes);
             auto const frames =
                 packet ? depacketizer.admit(*packet, transport.source.address, now_index) : std::unexpected{DropReason::not_rtp};
-            if (!packet || !frames) {
-                drained.offset_forgotten = drained.offset_forgotten || frames.error() == DropReason::no_offset;
+            if ((!packet) || (!frames)) {
+                drained.offset_forgotten = drained.offset_forgotten || (frames.error() == DropReason::no_offset);
                 offset = frames.error() == DropReason::no_offset ? std::nullopt : offset;
                 depacketizer.drop(frames.error());
                 return;
@@ -446,7 +446,7 @@ class LoopTransport final : public Transport
         }
         auto commit(uint64_t const first_index, uint32_t const frames) noexcept -> bool override
         {
-            for (uint64_t i = first_index; i < first_index + frames; ++i) {
+            for (uint64_t i = first_index; i < (first_index + frames); ++i) {
                 slots[i % FRAME_RING] = i;
             }
             return true;
@@ -472,7 +472,7 @@ class LoopTransport final : public Transport
         /// sent.
         void send_due(uint64_t const now_index)
         {
-            if (pending && accepted != pending) {
+            if (pending && (accepted != pending)) {
                 accepted = pending;
                 sent = 0;
             }
@@ -484,7 +484,7 @@ class LoopTransport final : public Transport
                 return;
             }
             auto const newest = schedule.newest_due(now_index, send_offset, false, lost);
-            for (; newest && schedule.next_index() <= *newest; schedule.advance()) {
+            for (; newest && (schedule.next_index() <= *newest); schedule.advance()) {
                 if (any_committed(schedule.next_index())) {
                     send_packet();  // else the Sender dropped it: left out, its sequence number spent
                 }
@@ -518,7 +518,7 @@ class LoopTransport final : public Transport
         /// Whether any frame of the packet at `first` was committed.
         [[nodiscard]] auto any_committed(uint64_t const first) const -> bool
         {
-            for (uint64_t i = first; i < first + plan.format.frames_per_packet; ++i) {
+            for (uint64_t i = first; i < (first + plan.format.frames_per_packet); ++i) {
                 if (slots[i % FRAME_RING] == i) {
                     return true;
                 }
@@ -531,7 +531,7 @@ class LoopTransport final : public Transport
             size_t const bytes = plan.format.bytes_per_frame();
             uint64_t const first = schedule.next_index();
             for (uint32_t f = 0; f < plan.format.frames_per_packet; ++f) {
-                if (slots[(first + f) % FRAME_RING] != first + f) {
+                if (slots[(first + f) % FRAME_RING] != (first + f)) {
                     fill_silence(plan.format.encoding, payload);
                     lost += plan.format.frames_per_packet;
                     return;
@@ -663,7 +663,7 @@ inline auto rtp_packet(uint16_t const seq, uint32_t const timestamp, uint32_t co
 /// Whether every big-endian word of `bytes` is `word`.
 inline auto all_words_are(std::span<uint8_t const> const bytes, uint32_t const word) -> bool
 {
-    if (bytes.size() % 4 != 0) {
+    if ((bytes.size() % 4) != 0) {
         return false;
     }
     for (size_t at = 0; at < bytes.size(); at += 4) {

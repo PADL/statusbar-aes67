@@ -21,7 +21,7 @@ constexpr uint64_t EXAMPLE_NS = (1666377592ULL * NS_PER_SECOND) + 777737730ULL;
 TEST(rtcp_time, ptp_truncated_time_splits_seconds_and_nanoseconds)
 {
     constexpr auto truncated = ptp_truncated_from_ns(EXAMPLE_NS);
-    static_assert(truncated.seconds == 1666377592U && truncated.nanoseconds == 777737730U);
+    static_assert((truncated.seconds == 1666377592U) && (truncated.nanoseconds == 777737730U));
     EXPECT_EQ(truncated.seconds, uint32_t{1666377592});
     EXPECT_EQ(truncated.nanoseconds, uint32_t{777737730});
 }
@@ -75,7 +75,7 @@ TEST(rtcp_time, the_round_trip_is_arrival_less_send_less_the_receivers_hold)
     EXPECT_TRUE(rtt.has_value());
     // DLSR's resolution is 15.26 us: within one unit of 300 us.
     EXPECT_TRUE(*rtt >= 300'000);
-    EXPECT_TRUE(*rtt < 300'000 + 15'259);
+    EXPECT_TRUE(*rtt < (300'000 + 15'259));
     EXPECT_FALSE(rtt_ns(EXAMPLE_NS + 100'000'000, EXAMPLE_NS, dlsr).has_value());
     EXPECT_FALSE(rtt_ns(EXAMPLE_NS - 1, EXAMPLE_NS, 0).has_value());
 }

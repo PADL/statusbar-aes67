@@ -51,7 +51,7 @@ class RtpSequence
                 cycles_ += SEQ_MOD;
             }
             max_seq_ = seq;
-        } else if (delta <= SEQ_MOD - MAX_MISORDER) {
+        } else if (delta <= (SEQ_MOD - MAX_MISORDER)) {
             // A large jump: believe it only if the next packet follows on.
             if (seq != bad_seq_) {
                 bad_seq_ = (uint32_t{seq} + 1) & (SEQ_MOD - 1);
@@ -64,7 +64,7 @@ class RtpSequence
         return true;
     }
 
-    [[nodiscard]] constexpr auto validated() const noexcept -> bool { return started_ && probation_ == 0; }
+    [[nodiscard]] constexpr auto validated() const noexcept -> bool { return started_ && (probation_ == 0); }
 
     /// The highest sequence number seen, extended with the wrap count.
     [[nodiscard]] constexpr auto extended_max() const noexcept -> uint32_t { return cycles_ + max_seq_; }

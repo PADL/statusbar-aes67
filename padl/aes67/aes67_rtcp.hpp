@@ -255,7 +255,10 @@ class RtcpSession
     void send_receiver_report(uint64_t now_ns) noexcept;
     /// An rfc3550 sender's SR, naming the next packet to send.
     void send_scheduled_sender_report(uint64_t now_ns) noexcept;
-    [[nodiscard]] auto ipmx() const noexcept -> bool { return role_ == Role::sender && options_.reports == SenderReports::ipmx; }
+    [[nodiscard]] auto ipmx() const noexcept -> bool
+    {
+        return (role_ == Role::sender) && (options_.reports == SenderReports::ipmx);
+    }
     /// A sender's SR when one is due (due_report()).
     void send_due_report(uint64_t now_ns) noexcept;
     /// The packet whose SR is due for `state`'s run, or nullopt: report_index_ moved past packets that left without

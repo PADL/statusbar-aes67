@@ -26,9 +26,9 @@ void check_pair(padl::sdp::PtpReference const& a, padl::sdp::PtpReference const&
     if (a.same_clock(b) != b.same_clock(a)) {
         std::abort();
     }
-    if (a.version == padl::sdp::PtpVersion::ieee802_1as && a.grandmaster) {
+    if ((a.version == padl::sdp::PtpVersion::ieee802_1as) && a.grandmaster) {
         auto const as_1588 = padl::sdp::PtpReference::naming(*a.grandmaster, 0);
-        if (a.same_clock(b) != as_1588.same_clock(b) && b.version != padl::sdp::PtpVersion::ieee1588_2002) {
+        if ((a.same_clock(b) != as_1588.same_clock(b)) && (b.version != padl::sdp::PtpVersion::ieee1588_2002)) {
             std::abort();
         }
     }
@@ -48,11 +48,11 @@ void check_references(std::span<padl::sdp::PtpReference const> const references)
 /// `again`'s.
 void check_written(padl::sdp::Media const& media, padl::sdp::Media const& again)
 {
-    if (!media.channel_order.empty() && !padl::sdp::channel_order_channels(media.channel_order)) {
+    if ((!media.channel_order.empty()) && (!padl::sdp::channel_order_channels(media.channel_order))) {
         std::abort();
     }
-    bool const same_fmtp = again.channel_order == media.channel_order && again.ipmx == media.ipmx && again.mid == media.mid;
-    if (!same_fmtp || again.max_packet_time_us != media.max_packet_time_us || again.clock_domain != media.clock_domain) {
+    bool const same_fmtp = (again.channel_order == media.channel_order) && (again.ipmx == media.ipmx) && (again.mid == media.mid);
+    if ((!same_fmtp) || (again.max_packet_time_us != media.max_packet_time_us) || (again.clock_domain != media.clock_domain)) {
         std::abort();
     }
 }
@@ -61,10 +61,10 @@ void check_written(padl::sdp::Media const& media, padl::sdp::Media const& again)
 void check_round_trip(padl::sdp::Session const& session)
 {
     auto const again = padl::sdp::parse(padl::sdp::to_string(session));
-    if (!again || again->media.size() != session.media.size()) {
+    if ((!again) || (again->media.size() != session.media.size())) {
         return;  // a session the writer sanitises differently is not this check's
     }
-    if (again->clock_domain != session.clock_domain || again->groups != session.groups) {
+    if ((again->clock_domain != session.clock_domain) || (again->groups != session.groups)) {
         std::abort();
     }
     for (size_t i = 0; i < session.media.size(); ++i) {
@@ -101,7 +101,7 @@ void check_attributes(padl::sdp::Session session, std::string_view const value)
     auto const written = padl::sdp::to_string(session);
     check_attribute_line(written);
     auto const extended = padl::sdp::parse(written);
-    if (plain.has_value() != extended.has_value() || (extended && (!extended->attributes.empty() || *extended != *plain))) {
+    if ((plain.has_value() != extended.has_value()) || (extended && ((!extended->attributes.empty()) || (*extended != *plain)))) {
         std::abort();
     }
 }
@@ -110,15 +110,15 @@ void check_attributes(padl::sdp::Session session, std::string_view const value)
 void check_leg(padl::sdp::Session const& session, size_t const primary, size_t const media)
 {
     auto const leg = padl::sdp::leg_session(session, media);
-    if (leg.media.size() != 1 || !leg.groups.empty() || leg.media[0] != session.media[media]) {
+    if ((leg.media.size() != 1) || (!leg.groups.empty()) || (leg.media[0] != session.media[media])) {
         std::abort();
     }
     auto const a = session.effective_clocks(session.media[primary]);
     auto const b = session.effective_clocks(session.media[media]);
     bool const same = padl::sdp::same_stream(session, primary, media);
-    bool const symmetric = padl::sdp::related_clocks(a, b) == padl::sdp::related_clocks(b, a) &&
-        same == padl::sdp::same_stream(session, media, primary);
-    if (!symmetric || !padl::sdp::related_clocks(b, b) || !padl::sdp::same_stream(session, media, media)) {
+    bool const symmetric = (padl::sdp::related_clocks(a, b) == padl::sdp::related_clocks(b, a)) &&
+        (same == padl::sdp::same_stream(session, media, primary));
+    if ((!symmetric) || (!padl::sdp::related_clocks(b, b)) || (!padl::sdp::same_stream(session, media, media))) {
         std::abort();
     }
 }
@@ -132,7 +132,7 @@ void check_duplication(padl::sdp::Session const& session)
         std::abort();  // one copy is no duplication
     }
     for (size_t i = 0; i < legs.size(); ++i) {
-        if (legs[i] >= session.media.size() || session.media[legs[i]].mid.empty() || std::ranges::count(legs, legs[i]) != 1) {
+        if ((legs[i] >= session.media.size()) || session.media[legs[i]].mid.empty() || (std::ranges::count(legs, legs[i]) != 1)) {
             std::abort();
         }
         check_leg(session, legs[0], legs[i]);
@@ -148,8 +148,8 @@ void check_duplication(padl::sdp::Session const& session)
         }
         return;
     }
-    if (pair.size() != 2 || again->media[pair[0]].mid != padl::sdp::PRIMARY_TAG ||
-        again->media[pair[1]].mid != padl::sdp::SECONDARY_TAG || again->connection.has_value()) {
+    if ((pair.size() != 2) || (again->media[pair[0]].mid != padl::sdp::PRIMARY_TAG) ||
+        (again->media[pair[1]].mid != padl::sdp::SECONDARY_TAG) || again->connection.has_value()) {
         std::abort();
     }
 }

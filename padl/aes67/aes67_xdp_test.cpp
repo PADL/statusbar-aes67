@@ -130,7 +130,7 @@ TEST(aes67_xdp, ships_a_umem_sized_for_the_rings_and_the_tx_pool)
     auto const config = XdpTransport::config_for("eth0");
     EXPECT_EQ(config.fill_ring_size, XdpTransport::FILL_RING);
     EXPECT_EQ(config.umem_frame_count, XdpTransport::UMEM_FRAMES);
-    EXPECT_TRUE(config.umem_frame_count >= config.fill_ring_size + XdpTransport::TX_POOL + XdpTransport::RECEIVE_BATCH);
+    EXPECT_TRUE(config.umem_frame_count >= (config.fill_ring_size + XdpTransport::TX_POOL + XdpTransport::RECEIVE_BATCH));
     EXPECT_EQ(config.rx_drain_max, XdpTransport::RECEIVE_BATCH);
     EXPECT_TRUE(config.default_action == net::XdpAction::pass_kernel);
     EXPECT_TRUE(config.bind_mode == net::XdpBindMode::auto_);
@@ -478,11 +478,12 @@ TEST(aes67_xdp, a_kernel_refusing_tx_metadata_is_probed_before_the_open)
     auto const transport = XdpTransport::unopened();
     XdpTransport::Options const wanted{.launch_time = true};
     auto const refused = transport->with_launch_time(wanted, refuses);
-    EXPECT_TRUE(!refused.launch_time && transport->launch_time_error() == net::XdpError::tx_metadata_not_supported && probes == 1);
+    EXPECT_TRUE(
+        (!refused.launch_time) && (transport->launch_time_error() == net::XdpError::tx_metadata_not_supported) && (probes == 1));
     auto const kept = transport->with_launch_time(wanted, passes);
-    EXPECT_TRUE(kept.launch_time && probes == 2);
+    EXPECT_TRUE(kept.launch_time && (probes == 2));
     auto const unasked = transport->with_launch_time(XdpTransport::Options{}, refuses);
-    EXPECT_TRUE(!unasked.launch_time && probes == 2);
+    EXPECT_TRUE((!unasked.launch_time) && (probes == 2));
     EXPECT_FALSE(transport->launch_time());
 }
 
@@ -511,12 +512,12 @@ TEST(aes67_xdp, launch_time_asks_for_tx_metadata_on_the_socket_s_queue)
     EXPECT_EQ(queue.etf_delta_ns, net::tc::DEFAULT_ETF_DELTA_NS);
     EXPECT_EQ(net::tc::launch_time_class(queue), net::tc::make_handle(XdpTransport::LAUNCH_TIME_QDISC_MAJOR, 1));
     // PTP on queue 2 of 4, the root kept without launch time; with 3 queues PTP shares the rest.
-    EXPECT_TRUE(queue.ptp_queue == XdpTransport::PTP_QUEUE && queue.persistent_root);
+    EXPECT_TRUE((queue.ptp_queue == XdpTransport::PTP_QUEUE) && queue.persistent_root);
     EXPECT_FALSE(XdpTransport::launch_time_queue(3).ptp_queue.has_value());
     EXPECT_TRUE(net::tc::launch_time_mqprio(queue).has_value() && net::tc::launch_time_mqprio(XdpTransport::launch_time_queue(3)));
     // Unsupported asks nothing of the kernel and looks nothing up: no interface, no privilege needed.
     auto const none = XdpTransport::settle_launch_time("no-such-interface-0", net::tc::LaunchTimeMode::unsupported);
-    EXPECT_TRUE(none && *none == net::tc::LaunchTimeQueueAction::none);
+    EXPECT_TRUE(none && (*none == net::tc::LaunchTimeQueueAction::none));
     EXPECT_FALSE(XdpTransport::settle_launch_time("no-such-interface-0", net::tc::LaunchTimeMode::off).has_value());
 }
 
@@ -525,13 +526,14 @@ TEST(aes67_xdp, launch_time_asks_for_tx_metadata_on_the_socket_s_queue)
 TEST(aes67_xdp, the_launch_time_queue_follows_the_layout_the_caller_chooses)
 {
     auto const top = XdpTransport::launch_time_queue(3, {.queue = 2, .ptp_queue = 1, .rest_below = true});
-    EXPECT_TRUE(top.queue == 2 && top.ptp_queue == uint16_t{1} && top.rest_below);
+    EXPECT_TRUE((top.queue == 2) && (top.ptp_queue == uint16_t{1}) && top.rest_below);
     EXPECT_EQ(net::tc::launch_time_class(top), net::tc::make_handle(XdpTransport::LAUNCH_TIME_QDISC_MAJOR, 3));
     auto const root = net::tc::launch_time_mqprio(top);
-    EXPECT_TRUE(root && root->offset[2] == 2 && root->count[2] == 1 && root->offset[0] == 0 && root->count[0] == 1);
+    EXPECT_TRUE(root && (root->offset[2] == 2) && (root->count[2] == 1) && (root->offset[0] == 0) && (root->count[0] == 1));
     EXPECT_FALSE(XdpTransport::launch_time_queue(2, {.queue = 1, .ptp_queue = 0, .rest_below = true}).ptp_queue.has_value());
     auto const fallback = XdpTransport::launch_time_queue(4);
-    EXPECT_TRUE(fallback.queue == XdpTransport::QUEUE && fallback.ptp_queue == XdpTransport::PTP_QUEUE && !fallback.rest_below);
+    EXPECT_TRUE(
+        (fallback.queue == XdpTransport::QUEUE) && (fallback.ptp_queue == XdpTransport::PTP_QUEUE) && (!fallback.rest_below));
     EXPECT_FALSE(XdpTransport::launch_time_queue(4, {.queue = 2}).ptp_queue.has_value());  // PTP 2 on the socket's own
 }
 
@@ -549,7 +551,7 @@ TEST(aes67_xdp, a_failed_rss_steer_refuses_the_open)
     EXPECT_TRUE(XdpTransport::rss_verdict(success()).has_value());
     EXPECT_TRUE(XdpTransport::rss_verdict(failure(std::errc::operation_not_supported)).has_value());
     auto const refused = XdpTransport::rss_verdict(failure(std::errc::operation_not_permitted));
-    EXPECT_TRUE(!refused && refused.error() == Aes67Error::rss_not_steered);
+    EXPECT_TRUE((!refused) && (refused.error() == Aes67Error::rss_not_steered));
     EXPECT_FALSE(XdpTransport::rss_verdict(failure(std::errc::invalid_argument)).has_value());
 }
 
@@ -633,7 +635,7 @@ TEST(aes67_xdp, renders_the_payload_into_the_pooled_frame)
         EXPECT_EQ(frame->first.handle, uint64_t{2});
         EXPECT_EQ(frame->second, written->second);
         // Straight into the UMEM frame, right after the 42 bytes of headers and the RTP header.
-        EXPECT_TRUE(target == rendered.data() + padl::rtp::rtp_frame_overhead(false) + padl::rtp::RtpHeader::LENGTH);
+        EXPECT_TRUE(target == (rendered.data() + padl::rtp::rtp_frame_overhead(false) + padl::rtp::RtpHeader::LENGTH));
         EXPECT_TRUE(std::ranges::equal(std::span{copied}.first(written->second), std::span{rendered}.first(frame->second)));
 
         std::array<uint8_t, 2048> reference{};
@@ -795,7 +797,7 @@ TEST(aes67_xdp, joined_groups_are_redirected_untagged_and_every_group_tagged_wit
 TEST(aes67_xdp, the_tagged_rule_goes_last_so_a_vid_change_leaves_the_group_slots_alone)
 {
     auto const same = [](net::CompiledRule<32> const& a, net::CompiledRule<32> const& b) {
-        return a.mask == b.mask && a.match == b.match && a.result_flags == b.result_flags;
+        return (a.mask == b.mask) && (a.match == b.match) && (a.result_flags == b.result_flags);
     };
     std::array<XdpTransport::PortState, 3> states{{
         {{.address = IPv4Address{239, 69, 1, 1}, .port = 5004}, net::FileDescriptor{}},
@@ -807,21 +809,21 @@ TEST(aes67_xdp, the_tagged_rule_goes_last_so_a_vid_change_leaves_the_group_slots
     std::array<net::CompiledRule<32>, 3> tagged{};
     auto const plain = XdpTransport::compile_rules(ports, std::nullopt, untagged);
     auto const with_vid = XdpTransport::compile_rules(ports, 2, tagged);
-    EXPECT_TRUE(plain.first == 2 && !plain.second);
-    EXPECT_TRUE(with_vid.first == 3 && !with_vid.second);
+    EXPECT_TRUE((plain.first == 2) && (!plain.second));
+    EXPECT_TRUE((with_vid.first == 3) && (!with_vid.second));
     EXPECT_TRUE(same(tagged[0], untagged[0]) && same(tagged[1], untagged[1]));
     EXPECT_TRUE(same(tagged[2], XdpTransport::tagged_groups_rule(2)));
     // One slot short: the tagged rule keeps its slot, last, and the second group is the one dropped.
     std::array<net::CompiledRule<32>, 2> full{};
     auto const short_of_one = XdpTransport::compile_rules(ports, 2, full);
-    EXPECT_TRUE(short_of_one.first == 2 && short_of_one.second == net::XdpError::too_many_filter_rules);
+    EXPECT_TRUE((short_of_one.first == 2) && (short_of_one.second == net::XdpError::too_many_filter_rules));
     EXPECT_TRUE(same(full[0], untagged[0]) && same(full[1], XdpTransport::tagged_groups_rule(2)));
 }
 
 TEST(aes67_xdp, a_port_awaiting_retirement_past_max_groups_drops_its_group_not_the_tagged_rule)
 {
     auto const same = [](net::CompiledRule<32> const& a, net::CompiledRule<32> const& b) {
-        return a.mask == b.mask && a.match == b.match && a.result_flags == b.result_flags;
+        return (a.mask == b.mask) && (a.match == b.match) && (a.result_flags == b.result_flags);
     };
     // 17 groups: one more than MAX_GROUPS, as a closed port not yet retired leaves in ports_.
     std::vector<std::unique_ptr<XdpTransport::PortState>> states;
@@ -966,7 +968,7 @@ TEST(aes67_xdp, a_send_port_s_tag_changes_from_its_next_frame)
         size_t const length = written ? written->second : 0;
         auto const frame = padl::rtp::parse_rtp_frame(std::span{buffers[i]}.first(length));
         EXPECT_EQ(length, padl::rtp::rtp_frame_overhead(tags[i].has_value()) + padl::rtp::RtpHeader::LENGTH + payload.size());
-        EXPECT_TRUE(frame && frame->addressing.vlan == tags[i]);
+        EXPECT_TRUE(frame && (frame->addressing.vlan == tags[i]));
         EXPECT_EQ(frame->packet.header.sequence.get(), uint16_t{static_cast<uint16_t>(100 + i)});
     }
     EXPECT_TRUE(XdpTransport::SendAddressing{padl::rtp::FrameAddressing{.vlan = tag}}.current().vlan == std::optional{tag});
@@ -1057,7 +1059,7 @@ TEST(aes67_xdp, open_fails_cleanly_or_serves_multicast_only)
     EXPECT_TRUE((*transport)->bind_mode() == net::XdpBindMode::copy);
     EXPECT_TRUE((*transport)->drain_every_tick());
     auto const rss = (*transport)->rss_status();
-    EXPECT_TRUE(!rss && rss.error() == std::errc::operation_not_supported);  // lo has no RSS
+    EXPECT_TRUE((!rss) && (rss.error() == std::errc::operation_not_supported));  // lo has no RSS
     Endpoint const unicast{.address = IPv4Address{127, 0, 0, 1}, .port = 5004};
     EXPECT_TRUE((*transport)->open_receive(unicast).error() == Aes67Error::unsupported_destination);
     EXPECT_TRUE((*transport)->open_send({.destination = unicast}).error() == Aes67Error::unsupported_destination);
@@ -1107,7 +1109,7 @@ TEST(aes67_xdp, joins_and_ticks_when_privileged)
     (*transport)->end_tick();
     // Past MAX_GROUPS groups is refused; closing ports is applied by the next tick.
     std::vector<std::unique_ptr<ReceivePort>> ports;
-    for (uint8_t i = 0; i < XdpTransport::MAX_GROUPS + 1; ++i) {
+    for (uint8_t i = 0; i < (XdpTransport::MAX_GROUPS + 1); ++i) {
         auto more = (*transport)->open_receive({.address = IPv4Address{239, 69, 251, i}, .port = 5004});
         if (!more) {
             EXPECT_TRUE(more.error() == net::XdpError::too_many_filter_rules);

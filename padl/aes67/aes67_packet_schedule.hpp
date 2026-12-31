@@ -86,7 +86,7 @@ class PacketSchedule
     [[nodiscard]] auto is_due(uint64_t const first_index, uint64_t const now_index, uint64_t const send_offset) const noexcept
         -> bool
     {
-        return first_index + format_.frames_per_packet + send_offset <= now_index + 1;
+        return (first_index + format_.frames_per_packet + send_offset) <= (now_index + 1);
     }
     /// Not started: the next newest_due() starts a run on the grid.
     void stop() noexcept { started_ = false; }
@@ -106,7 +106,7 @@ class PacketSchedule
     {
         uint64_t const fpp = format_.frames_per_packet;
         uint64_t const phase = phase_;
-        if (now_index + 1 < send_offset + fpp + phase) {
+        if ((now_index + 1) < (send_offset + fpp + phase)) {
             return std::nullopt;  // no packet due yet (only near the epoch)
         }
         // The newest packet (on the grid shifted by the phase) whose last frame is send_offset or more behind now.
@@ -155,23 +155,23 @@ class PacketSchedule
     [[nodiscard]] auto resync(uint64_t const newest, bool const hold, uint64_t& lost) noexcept -> bool
     {
         uint64_t const fpp = format_.frames_per_packet;
-        if (!started_ && (hold || start_lead_ != 0) && !start_held(newest, hold)) {
+        if ((!started_) && (hold || (start_lead_ != 0)) && (!start_held(newest, hold))) {
             return false;  // the run's first packet waits for its SR, or for its start to come into force
         }
         if (!started_) {
             next_index_ = run_first_ = newest;
             started_ = true;
             renumber();
-        } else if (next_index_ > newest + fpp) {
+        } else if (next_index_ > (newest + fpp)) {
             // The clock went back. A small step is waited out (nothing is due
             // until now catches up, so no index is sent twice); a large one,
             // more than MAX_BURST packets, resynchronises.
-            if (next_index_ - (newest + fpp) <= uint64_t{MAX_BURST} * fpp) {
+            if ((next_index_ - (newest + fpp)) <= (uint64_t{MAX_BURST} * fpp)) {
                 return false;
             }
             next_index_ = newest;
             renumber();
-        } else if (next_index_ + (uint64_t{MAX_BURST} * fpp) <= newest) {
+        } else if ((next_index_ + (uint64_t{MAX_BURST} * fpp)) <= newest) {
             lost += newest - next_index_;  // too far behind: skip what cannot be sent in time
             next_index_ = newest;
             renumber();
@@ -185,7 +185,7 @@ class PacketSchedule
     [[nodiscard]] auto start_held(uint64_t const newest, bool const hold) noexcept -> bool
     {
         uint64_t const burst = uint64_t{MAX_BURST - 1} * format_.frames_per_packet;
-        if (!held_first_ || newest > *held_first_ + burst || *held_first_ > held_first(newest, hold)) {
+        if ((!held_first_) || (newest > (*held_first_ + burst)) || (*held_first_ > held_first(newest, hold))) {
             held_first_ = held_first(newest, hold);
             placed_ = true;
             return false;
@@ -224,7 +224,7 @@ class PacketSchedule
     {
         uint32_t const old = ssrc();
         uint32_t next = next_random();
-        while (next == 0 || next == old) {
+        while ((next == 0) || (next == old)) {
             next = next_random();
         }
         return next;

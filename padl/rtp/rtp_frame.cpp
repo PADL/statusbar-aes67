@@ -23,8 +23,8 @@ constexpr uint16_t IPV4_FRAGMENT_OFFSET = 0x1FFF;
 /// True when the header is an unfragmented IPv4 header carrying UDP.
 [[nodiscard]] auto is_unfragmented_udp(statusbar::ip::IPv4Header const& ipv4) noexcept -> bool
 {
-    return ipv4.version() == 4 && ipv4.ihl() >= 5 && ipv4.protocol.get() == statusbar::ip::IPv4Header::PROTOCOL_UDP &&
-        (ipv4.flags_fragment.get() & (IPV4_MORE_FRAGMENTS | IPV4_FRAGMENT_OFFSET)) == 0;
+    return (ipv4.version() == 4) && (ipv4.ihl() >= 5) && (ipv4.protocol.get() == statusbar::ip::IPv4Header::PROTOCOL_UDP) &&
+        ((ipv4.flags_fragment.get() & (IPV4_MORE_FRAGMENTS | IPV4_FRAGMENT_OFFSET)) == 0);
 }
 
 /// True when the IPv4 packet starting at `packet` fits it, can hold a UDP header, and its header checksum is right.
@@ -33,7 +33,7 @@ constexpr uint16_t IPV4_FRAGMENT_OFFSET = 0x1FFF;
 {
     size_t const header_length = ipv4.header_length();
     size_t const total_length = ipv4.total_length.get();
-    return total_length >= header_length + statusbar::ip::UdpHeader::LENGTH && total_length <= packet.size() &&
+    return (total_length >= (header_length + statusbar::ip::UdpHeader::LENGTH)) && (total_length <= packet.size()) &&
         statusbar::checksum::internet_checksum_ok(packet.first(header_length));
 }
 
@@ -44,7 +44,7 @@ constexpr uint16_t IPV4_FRAGMENT_OFFSET = 0x1FFF;
     size_t const ip_start = reader.position();
     statusbar::ip::IPv4Header ipv4{};
     reader.parse(&ipv4);
-    if (!reader || !is_unfragmented_udp(ipv4) || !fits_with_valid_checksum(ipv4, frame.subspan(ip_start))) {
+    if ((!reader) || (!is_unfragmented_udp(ipv4)) || (!fits_with_valid_checksum(ipv4, frame.subspan(ip_start)))) {
         return std::nullopt;
     }
     return ipv4;
@@ -81,7 +81,7 @@ constexpr uint16_t IPV4_FRAGMENT_OFFSET = 0x1FFF;
     }
     statusbar::ip::UdpHeader udp{};
     reader.skip(ipv4->header_length() - statusbar::ip::IPv4Header::MIN_LENGTH).parse(&udp);
-    if (!reader || udp.length.get() != ipv4->total_length.get() - ipv4->header_length()) {
+    if ((!reader) || (udp.length.get() != (ipv4->total_length.get() - ipv4->header_length()))) {
         return std::nullopt;
     }
     return UdpFrame{
@@ -126,8 +126,8 @@ constexpr uint16_t IPV4_FRAGMENT_OFFSET = 0x1FFF;
 /// True when an RTP payload of `payload_length` octets fits one IPv4 datagram with its headers.
 [[nodiscard]] constexpr auto fits_ipv4(size_t const payload_length) noexcept -> bool
 {
-    return payload_length <= std::numeric_limits<uint16_t>::max() - statusbar::ip::IPv4Header::MIN_LENGTH -
-        statusbar::ip::UdpHeader::LENGTH - RtpHeader::LENGTH;
+    return payload_length <= (std::numeric_limits<uint16_t>::max() - statusbar::ip::IPv4Header::MIN_LENGTH -
+                              statusbar::ip::UdpHeader::LENGTH - RtpHeader::LENGTH);
 }
 
 /// Appends the Ethernet, IPv4 and UDP headers around an `rtp_length`-octet RTP packet to `addressing`; false when
@@ -171,7 +171,7 @@ auto parse_udp_frame(std::span<uint8_t const> const frame) noexcept -> std::opti
     statusbar::ieee::EthernetFrame ethernet{};
     statusbar::BufferDeserializerBuilder reader{frame};
     reader.parse(&ethernet);
-    if (!reader || ethernet.ethertype.get() != ETHERTYPE_IPV4) {
+    if ((!reader) || (ethernet.ethertype.get() != ETHERTYPE_IPV4)) {
         return std::nullopt;
     }
     return parse_ipv4_udp(reader, frame, ethernet);
@@ -228,7 +228,7 @@ auto frame_header_template(FrameAddressing const& addressing, uint8_t const payl
 {
     FrameHeaderTemplate result{};
     statusbar::BufferSerializerBuilderWithBuffer writer{std::span{result.bytes}};
-    if (!fits_ipv4(payload_length) || !append_udp_headers(writer, addressing, RtpHeader::LENGTH + payload_length)) {
+    if ((!fits_ipv4(payload_length)) || (!append_udp_headers(writer, addressing, RtpHeader::LENGTH + payload_length))) {
         return std::nullopt;
     }
     return with_rtp_header(result, writer.position(), payload_type);

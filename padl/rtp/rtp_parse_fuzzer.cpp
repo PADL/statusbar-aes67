@@ -17,10 +17,11 @@ extern "C" int LLVMFuzzerTestOneInput(uint8_t const* data, size_t size)
 {
     std::span<uint8_t const> const input{data, size};
     auto const packet = padl::rtp::parse_rtp(input);
-    if (!packet || packet->payload.empty()) {
+    if ((!packet) || packet->payload.empty()) {
         return 0;
     }
-    if (packet->payload.data() < input.data() || packet->payload.data() + packet->payload.size() > input.data() + input.size()) {
+    if ((packet->payload.data() < input.data()) ||
+        ((packet->payload.data() + packet->payload.size()) > (input.data() + input.size()))) {
         std::abort();
     }
     (void)packet->header.payload_type();

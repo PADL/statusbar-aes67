@@ -74,7 +74,7 @@ struct PtpTruncated
     -> std::optional<uint64_t>
 {
     uint64_t const held = ns_from_dlsr(dlsr);
-    if (arrival_ns < sr_sent_ns || arrival_ns - sr_sent_ns < held) {
+    if ((arrival_ns < sr_sent_ns) || ((arrival_ns - sr_sent_ns) < held)) {
         return std::nullopt;
     }
     return arrival_ns - sr_sent_ns - held;
