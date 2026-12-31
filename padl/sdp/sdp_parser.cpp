@@ -339,7 +339,10 @@ enum class RtpmapResult
 {
     auto const rate = parse_number<uint32_t>(next_field(rest, '/'));
     auto const channels = rest.empty() ? std::optional<uint16_t>{1} : parse_number<uint16_t>(rest);
-    if ((!rate) || (!channels) || (*rate == 0) || (*channels == 0)) {
+    if ((!rate) || (!channels)) {
+        return std::nullopt;
+    }
+    if ((*rate == 0) || (*channels == 0)) {
         return std::nullopt;
     }
     return PayloadFormat{.payload_type = payload_type, .encoding = encoding, .sample_rate = *rate, .channels = *channels};
@@ -388,7 +391,8 @@ enum class RtpmapResult
         return it->second;
     }
     auto const undefined = (symbol.size() == 3) && (symbol[0] == 'U') ? parse_number<uint32_t>(symbol.substr(1)) : std::nullopt;
-    return undefined && (*undefined >= 1) && (*undefined <= 64) ? undefined : std::nullopt;
+    uint32_t const count = undefined.value_or(0);
+    return (count >= 1) && (count <= 64) ? undefined : std::nullopt;
 }
 
 /// What an fmtp line's `;`-separated parameters (RFC 4855) say, each name in any case: the first well-formed
@@ -418,7 +422,8 @@ struct FormatParameters
     while (!parameters.empty()) {
         auto value = next_parameter(parameters);
         auto const name = next_field(value, '=');
-        if (equal_ignoring_case(name, "channel-order") && found.channel_order.empty() && channel_order_channels(value)) {
+        bool const first_order = equal_ignoring_case(name, "channel-order") && found.channel_order.empty();
+        if (first_order && channel_order_channels(value)) {
             found.channel_order = value;
         }
         found.ipmx = found.ipmx || equal_ignoring_case(name, "IPMX");
@@ -487,7 +492,8 @@ class Parser
         if (auto const done = end_media(); !done) {
             return std::unexpected(done.error());
         }
-        if ((!seen_version_) || (!seen_origin_) || (!seen_name_) || (!seen_timing_)) {
+        bool const complete = seen_version_ && seen_origin_ && seen_name_ && seen_timing_;  // RFC 8866 Section 5
+        if (!complete) {
             return statusbar::failure(SdpError::missing_field);
         }
         if (session_.media.empty() && unsupported_media_) {
@@ -538,7 +544,8 @@ class Parser
     /// Opens an audio media section offering the payload types listed in `rest`.
     auto begin_audio_media(std::optional<uint16_t> const port, std::string_view const rest) -> statusbar::Status
     {
-        if ((!parse_offered(rest)) || (!port) || offered_.empty()) {
+        bool const offered = parse_offered(rest) && (!offered_.empty());
+        if ((!offered) || (!port)) {
             return statusbar::failure(SdpError::malformed_line);
         }
         if (session_.media.size() >= Session::MAX_MEDIA) {
@@ -633,7 +640,8 @@ class Parser
             return statusbar::success();
         }
         auto const* const handler = std::ranges::find(ATTRIBUTES, name, &AttributeHandler::name);
-        if ((handler == ATTRIBUTES.end()) || (handler->media_only && (media_ == nullptr))) {
+        bool const applies = (handler != ATTRIBUTES.end()) && ((!handler->media_only) || (media_ != nullptr));
+        if (!applies) {
             return statusbar::success();
         }
         return (this->*handler->parse)(rest);
@@ -663,7 +671,8 @@ class Parser
             return std::unexpected(clock.error());
         }
         auto& slot = media_ != nullptr ? media_->media_clock : session_.media_clock;
-        if ((!slot) || (!slot->direct_offset) || clock->direct_offset) {
+        bool const holds_direct = slot && slot->direct_offset;
+        if ((!holds_direct) || clock->direct_offset) {
             slot = *clock;
         }
         return statusbar::success();
@@ -807,7 +816,10 @@ class Parser
     auto group_attribute(std::string_view rest) -> statusbar::Status
     {
         Group group{.semantics = std::string{next_field(rest, ' ')}};
-        if ((media_ != nullptr) || (!detail::is_sdp_token(group.semantics)) || (session_.groups.size() >= Session::MAX_GROUPS)) {
+        if (media_ != nullptr) {
+            return statusbar::success();
+        }
+        if ((!detail::is_sdp_token(group.semantics)) || (session_.groups.size() >= Session::MAX_GROUPS)) {
             return statusbar::success();
         }
         while (!rest.empty()) {
@@ -914,7 +926,8 @@ auto same_stream(Session const& session, size_t const a, size_t const b) noexcep
 auto channel_order_channels(std::string_view order) noexcept -> std::optional<uint32_t>
 {
     constexpr std::string_view PREFIX = "SMPTE2110.(";
-    if ((!order.starts_with(PREFIX)) || (!order.ends_with(')')) || order.ends_with(",)")) {
+    bool const wrapped = order.starts_with(PREFIX) && order.ends_with(')');
+    if ((!wrapped) || order.ends_with(",)")) {
         return std::nullopt;
     }
     auto groups = order.substr(PREFIX.size(), order.size() - PREFIX.size() - 1);

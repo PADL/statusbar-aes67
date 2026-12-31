@@ -311,7 +311,8 @@ auto is_reserved_attribute(std::string_view const name) noexcept -> bool
 auto ts_refclk_value(PtpReference const& clock) -> std::string
 {
     auto const version = ptp_version_name(clock.version);
-    if (((!clock.traceable) && (!clock.grandmaster)) || version.empty()) {
+    bool const identified = clock.traceable || clock.grandmaster;
+    if ((!identified) || version.empty()) {
         return one_line(clock.text);  // as read, or nothing
     }
     if (clock.traceable) {

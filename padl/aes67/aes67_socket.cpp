@@ -229,7 +229,8 @@ class UdpRtcpPort final : public RtcpPort
 {
     std::pair<std::vector<statusbar::ip::IPv4Address>, bool> found{};
     for (ifaddrs const* entry = list; entry != nullptr; entry = entry->ifa_next) {
-        if ((entry->ifa_addr == nullptr) || (entry->ifa_addr->sa_family != AF_INET) || (name != entry->ifa_name)) {
+        bool const ipv4 = (entry->ifa_addr != nullptr) && (entry->ifa_addr->sa_family == AF_INET);
+        if ((!ipv4) || (name != entry->ifa_name)) {
             continue;
         }
         sockaddr_in address{};

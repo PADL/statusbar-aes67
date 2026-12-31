@@ -233,7 +233,8 @@ void RtcpSession::notify_sending() noexcept
     uint32_t const sending = state.sent ? state.ssrc : 0;
     // A fixed SSRC paused resumes under itself: its BYE waits for close(), when the stream ends.
     bool const resumes = (sending == 0) && (sender_->fixed_ssrc() == sending_ssrc_);
-    if ((sending_ssrc_ != 0) && (sending != sending_ssrc_) && (!resumes)) {
+    bool const gone = (sending_ssrc_ != 0) && (sending != sending_ssrc_);
+    if (gone && (!resumes)) {
         bool const sent = send_bye(sending_ssrc_);
         stats_.bye_sent += sent ? 1 : 0;
         stopped_bye_ = sent && (sending == 0);  // still sending (a new SSRC): close() owes its BYE
@@ -480,7 +481,8 @@ auto RtcpSession::report_block(ReceiveState const& state, uint64_t const now_ns)
         .dlsr = {},
     };
     block.set_loss(fraction_lost(state), static_cast<int32_t>(std::clamp<int64_t>(cumulative, -0x80'0000, 0x7F'FFFF)));
-    if (last_sr_ && (last_sr_->ssrc == state.ssrc) && (now_ns >= last_sr_->arrival_ns)) {
+    bool const sr_from_source = last_sr_ && (last_sr_->ssrc == state.ssrc);
+    if (sr_from_source && (now_ns >= last_sr_->arrival_ns)) {
         block.lsr = last_sr_->lsr;
         block.dlsr = rtp::dlsr_from_ns(now_ns - last_sr_->arrival_ns);
     }
@@ -489,7 +491,8 @@ auto RtcpSession::report_block(ReceiveState const& state, uint64_t const now_ns)
 
 auto RtcpSession::fraction_lost(ReceiveState const& state) noexcept -> uint8_t
 {
-    if ((state.ssrc != reported_ssrc_) || (state.expected < prior_.expected) || (state.received < prior_.received)) {
+    bool const restarted = (state.expected < prior_.expected) || (state.received < prior_.received);
+    if ((state.ssrc != reported_ssrc_) || restarted) {
         reported_ssrc_ = state.ssrc;  // a new source, or its sequence restarted
         prior_ = {};
     }
@@ -533,7 +536,8 @@ void RtcpSession::handle(
     std::span<uint8_t const> const datagram, statusbar::ip::IPv4Address const& source, uint64_t const now_ns) noexcept
 {
     auto const compound = rtp::parse_rtcp(datagram);
-    if ((!compound) || ((!compound->sr) && (!compound->rr))) {
+    bool const reports = compound && (compound->sr || compound->rr);
+    if (!reports) {
         ++stats_.bad_packets;
         return;
     }
@@ -556,10 +560,12 @@ void RtcpSession::handle_as_sender(
 {
     bool const reported = apply_reports(compound, reporter, now_ns);
     follow_receiver(compound, reporter, source, reported, now_ns);
-    if (compound.sdes && (compound.sdes->ssrc == stats_.remote_ssrc) && (reporter == stats_.remote_ssrc)) {
+    bool const remote_sdes = compound.sdes && (compound.sdes->ssrc == stats_.remote_ssrc);
+    if (remote_sdes && (reporter == stats_.remote_ssrc)) {
         notify_cname(compound.sdes->cname);
     }
-    if (compound.bye && (stats_.remote_ssrc != 0) && compound.bye->contains(stats_.remote_ssrc)) {
+    bool const bye_to_check = (stats_.remote_ssrc != 0) && compound.bye;
+    if (bye_to_check && compound.bye->contains(stats_.remote_ssrc)) {
         notify_bye();
     }
     if (reported) {

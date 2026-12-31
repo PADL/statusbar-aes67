@@ -155,7 +155,8 @@ class PacketSchedule
     [[nodiscard]] auto resync(uint64_t const newest, bool const hold, uint64_t& lost) noexcept -> bool
     {
         uint64_t const fpp = format_.frames_per_packet;
-        if ((!started_) && (hold || (start_lead_ != 0)) && (!start_held(newest, hold))) {
+        bool const waits = (!started_) && (hold || (start_lead_ != 0));
+        if (waits && (!start_held(newest, hold))) {
             return false;  // the run's first packet waits for its SR, or for its start to come into force
         }
         if (!started_) {
@@ -185,7 +186,8 @@ class PacketSchedule
     [[nodiscard]] auto start_held(uint64_t const newest, bool const hold) noexcept -> bool
     {
         uint64_t const burst = uint64_t{MAX_BURST - 1} * format_.frames_per_packet;
-        if ((!held_first_) || (newest > (*held_first_ + burst)) || (*held_first_ > held_first(newest, hold))) {
+        bool const held_in_force = held_first_ && (newest <= (*held_first_ + burst)) && (*held_first_ <= held_first(newest, hold));
+        if (!held_in_force) {
             held_first_ = held_first(newest, hold);
             placed_ = true;
             return false;

@@ -120,9 +120,12 @@ struct RtcpSubpacket
     RtcpHeader header{};
     statusbar::BufferDeserializerBuilder reader{remaining};
     reader.parse(&header);
+    if ((!reader) || (header.version() != RtcpHeader::VERSION)) {
+        return std::nullopt;
+    }
     uint8_t const type = header.packet_type.get();
-    if ((!reader) || (header.version() != RtcpHeader::VERSION) || (header.size() > remaining.size()) ||
-        (first && (type != RTCP_SR) && (type != RTCP_RR))) {
+    bool const misplaced = first && (type != RTCP_SR) && (type != RTCP_RR);  // RFC 3550 Section 6.1
+    if ((header.size() > remaining.size()) || misplaced) {
         return std::nullopt;
     }
     return header;
@@ -137,8 +140,11 @@ struct RtcpSubpacket
     if (!header.padding()) {
         return 0;
     }
+    if ((!last) || first) {
+        return std::nullopt;
+    }
     size_t const pad = packet.back();  // counts itself
-    if ((!last) || first || (pad == 0) || (pad > (packet.size() - RtcpHeader::LENGTH))) {
+    if ((pad == 0) || (pad > (packet.size() - RtcpHeader::LENGTH))) {
         return std::nullopt;
     }
     return pad;

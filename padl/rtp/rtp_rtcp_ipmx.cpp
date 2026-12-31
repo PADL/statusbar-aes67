@@ -77,8 +77,11 @@ void append_pcm_media_info(statusbar::BufferSerializerBuilder& writer, IpmxPcmMe
     IpmxInfoBlockHeader header{};
     statusbar::BufferDeserializerBuilder reader{extension};
     reader.parse(&header);
-    if ((!reader) || (header.tag.get() != IPMX_TAG) || (block_length(header.length) < IpmxInfoBlockHeader::LENGTH) ||
-        (block_length(header.length) > extension.size())) {
+    if ((!reader) || (header.tag.get() != IPMX_TAG)) {
+        return std::nullopt;
+    }
+    size_t const length = block_length(header.length);
+    if ((length < IpmxInfoBlockHeader::LENGTH) || (length > extension.size())) {
         return std::nullopt;
     }
     return header;
@@ -159,8 +162,10 @@ auto ipmx_info_block_size(IpmxInfoBlock const& block) noexcept -> size_t
 auto serialize_ipmx_info_block(IpmxInfoBlock const& block, std::span<uint8_t> const out) noexcept -> std::optional<size_t>
 {
     size_t const size = ipmx_info_block_size(block);
-    if ((block.ts_refclk.size() > IpmxInfoBlockHeader::TS_REFCLK_LENGTH) ||
-        (block.mediaclk.size() > IpmxInfoBlockHeader::MEDIACLK_LENGTH) || ((size / 4) > 0x10000) || (out.size() < size)) {
+    bool const fields_fit = (block.ts_refclk.size() <= IpmxInfoBlockHeader::TS_REFCLK_LENGTH) &&
+        (block.mediaclk.size() <= IpmxInfoBlockHeader::MEDIACLK_LENGTH);
+    bool const size_fits = ((size / 4) <= 0x10000) && (out.size() >= size);
+    if ((!fields_fit) || (!size_fits)) {
         return std::nullopt;
     }
     statusbar::BufferSerializerBuilderWithBuffer writer{out};

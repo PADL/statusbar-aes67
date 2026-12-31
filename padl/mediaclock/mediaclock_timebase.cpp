@@ -143,7 +143,8 @@ auto TimebaseEstimator::residual(Pair const& p) const noexcept -> double
 
 void TimebaseEstimator::track_source(ClockSample const& sample) noexcept
 {
-    if (have_source_ && ((sample.epoch != source_epoch_) || (sample.rate_hz != source_rate_hz_))) {
+    bool const new_count = (sample.epoch != source_epoch_) || (sample.rate_hz != source_rate_hz_);
+    if (have_source_ && new_count) {
         outliers_ += static_cast<uint32_t>(held_count_);
         source_discontinuity();
     }
@@ -203,7 +204,8 @@ void TimebaseEstimator::confirm_step() noexcept
         last_step_ns_ = held_first_ns_;
     }
     size_t const n = std::min(held_count_, MAX_STEP_PAIRS);
-    if (stepped && params_.keep_lock_on_step && params_.absolute && (state_ == State::locked)) {
+    bool const keeps_lock = params_.keep_lock_on_step && params_.absolute && (state_ == State::locked);
+    if (stepped && keeps_lock) {
         keep_lock_across_step(n);
         return;
     }
@@ -245,7 +247,8 @@ auto TimebaseEstimator::follow_after_step(int64_t const now_ns, bool const refit
         after_step_ = false;
         return publish_locked(now_ns, true);
     }
-    if ((!refitted) || (!fit_valid_) || (fit_pairs_ < check_pairs())) {
+    bool const checkable = fit_valid_ && (fit_pairs_ >= check_pairs());
+    if ((!refitted) || (!checkable)) {
         return false;
     }
     last_good_ns_ = now_ns;
@@ -383,7 +386,8 @@ void TimebaseEstimator::check_reference(int64_t const now_ns) noexcept
         reset_window();
     }
     // A follower that loses the reference it followed restarts its media clock (on the timebase it holds).
-    if (was_present && (!reference_present_) && std::exchange(following_, false)) {
+    bool const reference_lost = was_present && (!reference_present_);
+    if (reference_lost && std::exchange(following_, false)) {
         restart();
     }
 }
@@ -394,7 +398,8 @@ void TimebaseEstimator::notify_follow_lock(int64_t const now_ns) noexcept
     // by over RESTART_NS; a lock regained on the same source in place does not.
     int64_t const moved = domain_constant_ns_ - (published_.to_domain(now_ns) - fitted_source_ns(now_ns));
     bool const stepped = (moved > RESTART_NS) || (moved < -RESTART_NS);
-    if (params_.follow_phase && ((!following_) || source_restarted_ || stepped)) {
+    bool const restarts = (!following_) || source_restarted_ || stepped;
+    if (params_.follow_phase && restarts) {
         restart();
     }
     following_ = params_.follow_phase;
@@ -437,7 +442,8 @@ auto TimebaseEstimator::lose_lock(int64_t const now_ns) noexcept -> bool
     if (std::exchange(published_.locked, false)) {
         publish_pending_ = true;  // the timebase runs on, no longer locked to its source
     }
-    if ((state_ == State::holdover) && (!params_.follow_phase) && ((now_ns - last_good_ns_) > params_.holdover_ns)) {
+    bool const expired = (state_ == State::holdover) && ((now_ns - last_good_ns_) > params_.holdover_ns);
+    if (expired && (!params_.follow_phase)) {
         state_ = State::unlocked;
         published_.running = false;
         return true;
@@ -524,7 +530,8 @@ auto TimebaseEstimator::stamped_after_step(ClockSample const& sample, int64_t co
     if (sample.rate_hz == 0) {
         return reference_ns >= std::max(at_ns, at_ns - step_ns);  // a hold: no count to place against the fit
     }
-    if (have_source_ && ((sample.epoch != source_epoch_) || (sample.rate_hz != source_rate_hz_))) {
+    bool const new_count = (sample.epoch != source_epoch_) || (sample.rate_hz != source_rate_hz_);
+    if (have_source_ && new_count) {
         return true;  // a restarted count holds nothing from before the step, wherever it is fed
     }
     Pair const p{.reference_ns = reference_ns, .source_ns = source_ns_for(sample.count, sample.rate_hz)};

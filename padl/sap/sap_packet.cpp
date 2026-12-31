@@ -24,7 +24,10 @@ namespace {
     SapHeader header{};
     statusbar::BufferDeserializerBuilder reader{packet};
     reader.parse(&header);
-    if ((!reader) || (!is_supported_header(header)) || (!reader.skip(size_t{header.auth_length.get()} * 4))) {
+    if ((!reader) || (!is_supported_header(header))) {
+        return std::nullopt;
+    }
+    if (!reader.skip(size_t{header.auth_length.get()} * 4)) {
         return std::nullopt;
     }
     message = SapMessage{
@@ -39,7 +42,8 @@ namespace {
 /// line, or nothing), anything else is a NUL-terminated type. False when the NUL is missing.
 [[nodiscard]] auto parse_payload(std::string_view rest, SapMessage& message) -> bool
 {
-    if ((!rest.empty()) && (!rest.starts_with("v=")) && (!rest.starts_with("o="))) {
+    bool const sdp_text = rest.starts_with("v=") || rest.starts_with("o=");
+    if ((!rest.empty()) && (!sdp_text)) {
         auto const nul = rest.find('\0');
         if (nul == std::string_view::npos) {
             return false;

@@ -58,7 +58,10 @@ auto parse_rtp(std::span<uint8_t const> const datagram) noexcept -> std::optiona
     RtpPacket packet{};
     statusbar::BufferDeserializerBuilder reader{datagram};
     reader.parse(&packet.header);
-    if ((!reader) || (packet.header.version() != RtpHeader::VERSION) || (!parse_payload(reader, datagram, packet))) {
+    if (!reader) {
+        return std::nullopt;
+    }
+    if ((packet.header.version() != RtpHeader::VERSION) || (!parse_payload(reader, datagram, packet))) {
         return std::nullopt;
     }
     return packet;

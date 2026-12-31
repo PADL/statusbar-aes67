@@ -44,7 +44,10 @@ constexpr uint16_t IPV4_FRAGMENT_OFFSET = 0x1FFF;
     size_t const ip_start = reader.position();
     statusbar::ip::IPv4Header ipv4{};
     reader.parse(&ipv4);
-    if ((!reader) || (!is_unfragmented_udp(ipv4)) || (!fits_with_valid_checksum(ipv4, frame.subspan(ip_start)))) {
+    if (!reader) {
+        return std::nullopt;
+    }
+    if ((!is_unfragmented_udp(ipv4)) || (!fits_with_valid_checksum(ipv4, frame.subspan(ip_start)))) {
         return std::nullopt;
     }
     return ipv4;

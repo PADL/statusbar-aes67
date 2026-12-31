@@ -25,7 +25,8 @@ namespace {
 /// packet_too_large when a packet would not fit.
 [[nodiscard]] auto check_send_format(StreamFormat const& format) noexcept -> statusbar::Status
 {
-    if ((!mediaclock::PtpMediaClock::supports(format.sample_rate)) || (format.frames_per_packet == 0) || (format.channels == 0)) {
+    bool const holds_frames = (format.frames_per_packet != 0) && (format.channels != 0);
+    if ((!mediaclock::PtpMediaClock::supports(format.sample_rate)) || (!holds_frames)) {
         return statusbar::failure(Aes67Error::unsupported_format);
     }
     if (format.bytes_per_packet() > Sender::MAX_PAYLOAD) {
@@ -472,10 +473,10 @@ auto Sender::send_packet(rtp::RtpHeader const& header) noexcept -> Sent
     if (supplied == Supply::missing) {
         counters_.lost += format_.frames_per_packet;
     }
-    if ((!supply) || (!withhold) || (supplied != Supply::missing)) {  // no TX buffer: dropped, whatever its frames
-        return sent ? Sent::queued : Sent::dropped;
+    if (withhold && (supply == Supply::missing)) {
+        return Sent::withheld;
     }
-    return Sent::withheld;
+    return sent ? Sent::queued : Sent::dropped;  // no TX buffer: dropped, whatever its frames
 }
 
 void Sender::flush(uint32_t const queued, uint32_t const run_ssrc) noexcept
