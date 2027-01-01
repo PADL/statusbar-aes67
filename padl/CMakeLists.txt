@@ -35,6 +35,7 @@ endfunction()
 
 # Module subdirectories — dependency order.
 add_subdirectory(mediaclock)
+add_subdirectory(ptp)
 add_subdirectory(rtp)
 add_subdirectory(sdp)
 add_subdirectory(sap)
@@ -44,7 +45,7 @@ add_subdirectory(aes67)
 # build, which populates a single shared `statusbar` itself.
 if(NOT STATUSBAR_AGGREGATE_BUILD)
   target_link_libraries(
-    statusbar INTERFACE statusbar-mediaclock statusbar-rtp statusbar-sdp
+    statusbar INTERFACE statusbar-mediaclock statusbar-ptp statusbar-rtp statusbar-sdp
                         statusbar-sap statusbar-aes67 statusbar::test)
 endif()
 
