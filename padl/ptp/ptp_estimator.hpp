@@ -63,6 +63,7 @@ class AveragingEstimator
     void update_rate(int64_t origin, int64_t arrival) noexcept;
     void compare(int64_t elapsed, int64_t gained) noexcept;
     void update_delay() noexcept;
+    void move_map(int64_t origin, int64_t arrival) noexcept;
     void average_rate(int32_t rate) noexcept;
     void count_stable(bool is_stable) noexcept;
 
@@ -117,6 +118,8 @@ class EarliestEstimator
     [[nodiscard]] auto is_settled() const noexcept -> bool;
     [[nodiscard]] auto is_late(int64_t error) noexcept -> bool;
     void end_window(int64_t arrival) noexcept;
+    void follow(int64_t arrival, int64_t error) noexcept;
+    void add_trip(int64_t trip) noexcept;
     void steer(int64_t arrival, int64_t error) noexcept;
 
     TimeMap map_;             ///< behind by the path delay

@@ -87,10 +87,16 @@ void AveragingEstimator::on_sync(int64_t const origin, int64_t const arrival) no
     }
     update_rate(origin, arrival);
     update_delay();
-    is_on_master_ = true;
+    move_map(origin, arrival);
+}
+
+/// Puts the map on the master's time at a Sync.
+void AveragingEstimator::move_map(int64_t const origin, int64_t const arrival) noexcept
+{
     map_.local = arrival;
     map_.ptp = origin + delay_;
     map_delay_ = delay_;
+    is_on_master_ = true;
 }
 
 void AveragingEstimator::update_rate(int64_t const origin, int64_t const arrival) noexcept
@@ -273,6 +279,12 @@ void EarliestEstimator::end_window(int64_t const arrival) noexcept
         lose_lock();  // the master's time was stepped, or is not the last one's
         return;
     }
+    follow(arrival, error);
+}
+
+/// Corrects the map by a window's error, and says whether it is still good.
+void EarliestEstimator::follow(int64_t const arrival, int64_t const error) noexcept
+{
     locked_rate_ = is_locked_ ? map_.rate : locked_rate_;
     steer(arrival, error);
     is_on_master_ = true;
@@ -304,9 +316,14 @@ void EarliestEstimator::on_delay(int64_t const received, int64_t const sent) noe
         return;
     }
     request_count_ = 0;  // it does answer
-    if (update_count_ < LOCK_UPDATES) {
-        return;
+    if (update_count_ >= LOCK_UPDATES) {
+        add_trip(trip);
     }
+}
+
+/// Half of the shortest of the last round trips is the delay.
+void EarliestEstimator::add_trip(int64_t const trip) noexcept
+{
     trips_[trip_count_ % trips_.size()] = trip;
     ++trip_count_;
     if (trip_count_ >= LOCK_DELAYS) {
