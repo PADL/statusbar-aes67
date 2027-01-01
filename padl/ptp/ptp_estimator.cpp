@@ -39,6 +39,16 @@ constexpr int STABLE_COUNT = 6;                                           // Syn
 constexpr int MIN_STABLE_COUNT = 2;                                       // are enough to gain it,
 constexpr int64_t STABLE_TIME = SECOND * 7 / 10;                          // if they are over this long
 
+/// Used as std::ranges::sort may recurse, which a toolchain that computes stack sizes refuses to link.
+void insertion_sort(std::span<int32_t> const values) noexcept
+{
+    for (size_t i = 1; i < values.size(); ++i) {
+        for (size_t j = i; (j > 0) && (values[j] < values[j - 1]); --j) {
+            std::swap(values[j], values[j - 1]);
+        }
+    }
+}
+
 }  // namespace
 
 void AveragingEstimator::change_master() noexcept
@@ -192,7 +202,7 @@ auto AveragingEstimator::median_delay(int64_t const measured) noexcept -> int64_
     ++delay_count_;
     auto last = delays_;
     std::span const known = std::span{last}.first(std::min(delay_count_, last.size()));
-    std::ranges::sort(known);
+    insertion_sort(known);
     return known[(known.size() - 1) / 2];
 }
 
