@@ -51,10 +51,11 @@ auto Depacketizer::check_payload(rtp::RtpPacket const& packet, statusbar::ip::IP
         return DropReason::payload_type;
     }
     size_t const bytes = packet.payload.size();
-    if (bytes == 0 || bytes % format_.bytes_per_frame() != 0 || bytes / format_.bytes_per_frame() > max_frames_) {
+    bool const whole_frames = (bytes != 0) && ((bytes % format_.bytes_per_frame()) == 0);
+    if ((!whole_frames) || ((bytes / format_.bytes_per_frame()) > max_frames_)) {
         return DropReason::size;
     }
-    if (source_filter_ && source != *source_filter_) {
+    if (source_filter_ && (source != *source_filter_)) {
         return DropReason::source;
     }
     return std::nullopt;
@@ -63,7 +64,8 @@ auto Depacketizer::check_payload(rtp::RtpPacket const& packet, statusbar::ip::IP
 auto Depacketizer::admit_source(uint32_t const ssrc, statusbar::ip::IPv4Address const& source, uint64_t const now_index) noexcept
     -> std::expected<uint64_t, DropReason>
 {
-    if (ssrc_ && (*ssrc_ != ssrc || source_ != source)) {
+    bool const another_sender = (ssrc_ != ssrc) || (source_ != source);
+    if (ssrc_ && another_sender) {
         // Another SSRC or address: refused while the learnt source is live, adopted once it has been silent for a
         // second (a restarted sender). Signed: after a PTP step backwards the learnt source still counts as live.
         if (static_cast<int64_t>(now_index - last_index_) < static_cast<int64_t>(format_.sample_rate)) {
@@ -87,12 +89,12 @@ auto Depacketizer::admit_source(uint32_t const ssrc, statusbar::ip::IPv4Address 
 auto Depacketizer::admit_sequence(uint16_t const seq, uint32_t const frames, uint64_t const silent) noexcept -> bool
 {
     // Silent for more than MAX_DROPOUT packets, the source restarted or wrapped: no step tells what was lost.
-    if (silent > uint64_t{rtp::RtpSequence::MAX_DROPOUT} * frames) {
+    if (silent > (uint64_t{rtp::RtpSequence::MAX_DROPOUT} * frames)) {
         restart_sequence();
     }
     bool const was_validated = sequence_.validated();
     auto const step = static_cast<uint16_t>(seq - static_cast<uint16_t>(sequence_.extended_max()));
-    if (!sequence_.update(seq) && was_validated) {
+    if ((!sequence_.update(seq)) && was_validated) {
         return false;  // an unconfirmed jump
     }
     // A packet on probation (a new source's first) is handed on all the same, nothing counted lost:
@@ -103,7 +105,8 @@ auto Depacketizer::admit_sequence(uint16_t const seq, uint32_t const frames, uin
 auto Depacketizer::notify_step(bool const was_validated, uint16_t const seq, uint16_t const step) noexcept -> bool
 {
     constexpr uint32_t SEQ_MOD = 1U << 16U;
-    if (was_validated && step >= rtp::RtpSequence::MAX_DROPOUT && step <= SEQ_MOD - rtp::RtpSequence::MAX_MISORDER) {
+    bool const jump = (step >= rtp::RtpSequence::MAX_DROPOUT) && (step <= (SEQ_MOD - rtp::RtpSequence::MAX_MISORDER));
+    if (was_validated && jump) {
         // RFC 3550 A.1 confirmed a jump back to the sequence the newest step left: its gap was another's, not loss.
         auto const resumed = static_cast<uint16_t>(seq - jump_from_) < rtp::RtpSequence::MAX_DROPOUT;
         counters_.lost -= resumed ? std::min(counters_.lost, jump_lost_) : 0;
@@ -116,11 +119,12 @@ auto Depacketizer::place(uint16_t const seq, uint32_t const frames, bool const c
 {
     auto const ahead = static_cast<uint16_t>(seq - max_seq_);
     auto const behind = static_cast<uint16_t>(max_seq_ - seq);
-    if (have_max_ && ahead != 0 && ahead < rtp::RtpSequence::MAX_DROPOUT) {
+    bool const advances = (ahead != 0) && (ahead < rtp::RtpSequence::MAX_DROPOUT);
+    if (have_max_ && advances) {
         advance_window(seq, ahead, frames, counted);
         return true;
     }
-    if (have_max_ && behind < WINDOW) {  // up to RtpSequence::MAX_MISORDER behind, as it accepts
+    if (have_max_ && (behind < WINDOW)) {  // up to RtpSequence::MAX_MISORDER behind, as it accepts
         return mark_late(behind, frames);
     }
     start_window(seq);  // the first packet, or a jump RtpSequence confirmed: the sender restarted its sequence

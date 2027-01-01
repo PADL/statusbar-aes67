@@ -169,14 +169,14 @@ class XdpTransport final : public Transport
             }
             bool const timed = context.tx_launch_time();
             auto const stamped = timed ? stamper_.stamp(wanted_for(departure_ns), now_ns, phc_ns) : statusbar::net::LaunchStamp{};
-            if (stamped.outside && !stamper_.window().send_untimed) {
+            if (stamped.outside && (!stamper_.window().send_untimed)) {
                 return refuse(context, handle, refused_);
             }
             if (timed) {
                 (void)context.tx_set_launch_time(handle, static_cast<int64_t>(stamped.time_ns));  // 0: untimed
             }
             bool const committed = context.tx_commit(handle, length).has_value();  // a full ring frees the frame
-            if (!committed && stamped.ordered) {
+            if ((!committed) && stamped.ordered) {
                 withdraw();
             }
             return committed;
@@ -193,7 +193,7 @@ class XdpTransport final : public Transport
             uint64_t const transient = context.stats().tx_flush_transient;
             auto flushed = context.tx_flush();
             bool const kicked = context.stats().tx_kicks() != kicks;
-            follow_link(kicked, context.stats().tx_flush_transient != transient && context.stats().tx_flush_errno == ENETDOWN);
+            follow_link(kicked, (context.stats().tx_flush_transient != transient) && (context.stats().tx_flush_errno == ENETDOWN));
             if (context.tx_launch_time()) {
                 stamper_.kicked(kick_for(context, kicked), clock);
             }
@@ -220,7 +220,7 @@ class XdpTransport final : public Transport
         [[nodiscard]] auto wanted_for(uint64_t const departure_ns) const noexcept -> uint64_t
         {
             int64_t const lead = lead_ns_.load(std::memory_order_relaxed);
-            return lead < 0 || departure_ns == 0 ? 0 : departure_ns + static_cast<uint64_t>(lead);
+            return (lead < 0) || (departure_ns == 0) ? 0 : departure_ns + static_cast<uint64_t>(lead);
         }
         /// @p handle freed uncommitted, counted in @p count: false, as a full ring answers.
         template <typename Context>
@@ -517,7 +517,7 @@ class XdpTransport final : public Transport
             }
             errno_.store(error, std::memory_order_relaxed);
             failures_.fetch_add(1, std::memory_order_relaxed);
-            if (++in_a_row_ >= TX_FAILING_AFTER && !failing_.load(std::memory_order_relaxed)) {
+            if ((++in_a_row_ >= TX_FAILING_AFTER) && (!failing_.load(std::memory_order_relaxed))) {
                 failing_.store(true, std::memory_order_relaxed);
             }
         }

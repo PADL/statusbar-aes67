@@ -33,7 +33,7 @@ auto parse_number(std::string_view const text) noexcept -> std::optional<T>
 {
     T value{};
     auto const [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
-    if (error != std::errc{} || end != text.data() + text.size()) {
+    if ((error != std::errc{}) || (end != (text.data() + text.size()))) {
         return std::nullopt;
     }
     return value;
@@ -43,21 +43,21 @@ auto parse_number(std::string_view const text) noexcept -> std::optional<T>
 auto parse_ptime_us(std::string_view text) noexcept -> std::optional<uint32_t>
 {
     auto const whole = parse_number<uint32_t>(next_field(text, '.'));
-    if (!whole || *whole > 1000) {
+    if ((!whole) || (*whole > 1000)) {
         return std::nullopt;
     }
     uint32_t micros = *whole * 1000;
     uint32_t scale = 100;
     for (size_t i = 0; i < text.size(); ++i) {
         char const c = text[i];
-        if (c < '0' || c > '9') {
+        if ((c < '0') || (c > '9')) {
             return std::nullopt;
         }
         auto const digit = static_cast<uint32_t>(c - '0');
         if (scale > 0) {
             micros += digit * scale;
             scale /= 10;
-        } else if (i == 3 && digit >= 5) {
+        } else if ((i == 3) && (digit >= 5)) {
             ++micros;  // round on the first digit past microseconds
         }
     }
@@ -67,7 +67,7 @@ auto parse_ptime_us(std::string_view text) noexcept -> std::optional<uint32_t>
 /// `IN IP4 <address>` with the address left in `rest`.
 auto parse_network(std::string_view& rest) noexcept -> statusbar::Status
 {
-    if (next_field(rest, ' ') != "IN" || next_field(rest, ' ') != "IP4") {
+    if ((next_field(rest, ' ') != "IN") || (next_field(rest, ' ') != "IP4")) {
         return statusbar::failure(SdpError::unsupported_network);
     }
     return statusbar::success();
@@ -78,7 +78,7 @@ auto parse_network(std::string_view& rest) noexcept -> statusbar::Status
 {
     auto const id = parse_number<uint64_t>(next_field(rest, ' '));
     auto const version = parse_number<uint64_t>(next_field(rest, ' '));
-    if (!id || !version) {
+    if ((!id) || (!version)) {
         return false;
     }
     session.session_id = *id;
@@ -118,7 +118,7 @@ auto parse_network(std::string_view& rest) noexcept -> statusbar::Status
     }
     auto const address = statusbar::ip::parse_ipv4(next_field(rest, '/'));
     auto const ttl = rest.empty() ? std::optional<uint8_t>{0} : parse_number<uint8_t>(next_field(rest, '/'));
-    if (!address || !ttl) {
+    if ((!address) || (!ttl)) {
         return statusbar::failure(SdpError::malformed_line);
     }
     return Connection{.address = *address, .ttl = *ttl};
@@ -135,7 +135,7 @@ auto parse_network(std::string_view& rest) noexcept -> statusbar::Status
         rest.remove_prefix(std::string_view{"domain-nmbr="}.size());
     }
     auto const domain = parse_number<uint8_t>(rest);
-    if (!domain || *domain > 127) {
+    if ((!domain) || (*domain > 127)) {
         return statusbar::failure(SdpError::malformed_line);
     }
     clock.domain = *domain;
@@ -177,12 +177,12 @@ auto parse_network(std::string_view& rest) noexcept -> statusbar::Status
 {
     auto rest = value.substr(4);
     PtpReference clock{.version = parse_ptp_version(next_field(rest, ':'))};
-    if (clock.version == PtpVersion::other || rest.empty()) {
+    if ((clock.version == PtpVersion::other) || rest.empty()) {
         clock.text = value;
         return clock;
     }
     auto parsed = parse_ptp_grandmaster(rest, clock);
-    if (parsed && parsed->version == PtpVersion::ieee802_1as) {
+    if (parsed && (parsed->version == PtpVersion::ieee802_1as)) {
         parsed->domain = 0;
     }
     return parsed;
@@ -191,13 +191,13 @@ auto parse_network(std::string_view& rest) noexcept -> statusbar::Status
 /// Whether `clock` may name a clock (a known version with a grandmaster, or traceable).
 [[nodiscard]] auto may_name_a_clock(PtpReference const& clock) noexcept -> bool
 {
-    return clock.version != PtpVersion::other && (clock.grandmaster || clock.traceable);
+    return (clock.version != PtpVersion::other) && (clock.grandmaster || clock.traceable);
 }
 
 /// `clock` into `clocks`; when full, in place of one that cannot name a clock if it can, else dropped.
 void keep_reference(ReferenceClocks& clocks, PtpReference clock)
 {
-    if (clocks.ptp.try_push_back(clock) != nullptr || !may_name_a_clock(clock)) {
+    if ((clocks.ptp.try_push_back(clock) != nullptr) || (!may_name_a_clock(clock))) {
         return;
     }
     auto* const it = std::ranges::find_if(clocks.ptp, [](PtpReference const& r) { return !may_name_a_clock(r); });
@@ -210,7 +210,7 @@ void keep_reference(ReferenceClocks& clocks, PtpReference clock)
 /// one another (one PTPv2 domain across a boundary clock, AES67-2023 Annex D.1); never another token.
 [[nodiscard]] auto same_protocol(PtpVersion const a, PtpVersion const b) noexcept -> bool
 {
-    if (a == PtpVersion::other || b == PtpVersion::other) {
+    if ((a == PtpVersion::other) || (b == PtpVersion::other)) {
         return false;
     }
     return (a == PtpVersion::ieee1588_2002) == (b == PtpVersion::ieee1588_2002);
@@ -251,11 +251,11 @@ void keep_reference(ReferenceClocks& clocks, PtpReference clock)
     while (rest.starts_with(' ')) {
         rest.remove_prefix(1);
     }
-    if (next_field(rest, ' ') != "incl" || next_field(rest, ' ') != "IN") {
+    if ((next_field(rest, ' ') != "incl") || (next_field(rest, ' ') != "IN")) {
         return false;
     }
     auto const address_type = next_field(rest, ' ');
-    return address_type == "IP4" || address_type == "*";
+    return (address_type == "IP4") || (address_type == "*");
 }
 
 /// A source filter's destination: an empty inner value for `*`; std::nullopt when malformed.
@@ -281,7 +281,7 @@ void keep_reference(ReferenceClocks& clocks, PtpReference clock)
     }
     auto const destination = parse_filter_destination(next_field(rest, ' '));
     auto const source = statusbar::ip::parse_ipv4(next_field(rest, ' '));
-    if (!destination || !source) {
+    if ((!destination) || (!source)) {
         return statusbar::failure(SdpError::malformed_line);
     }
     return std::optional{SourceFilter{.destination = *destination, .source = *source}};
@@ -291,7 +291,7 @@ void keep_reference(ReferenceClocks& clocks, PtpReference clock)
 auto parse_rtcp(std::string_view rest) noexcept -> statusbar::StatusValue<RtcpAttribute>
 {
     auto const port = parse_number<uint16_t>(next_field(rest, ' '));
-    if (!port || *port == 0) {
+    if ((!port) || (*port == 0)) {
         return statusbar::failure(SdpError::malformed_line);
     }
     RtcpAttribute rtcp{.port = *port, .address = std::nullopt};
@@ -339,7 +339,10 @@ enum class RtpmapResult
 {
     auto const rate = parse_number<uint32_t>(next_field(rest, '/'));
     auto const channels = rest.empty() ? std::optional<uint16_t>{1} : parse_number<uint16_t>(rest);
-    if (!rate || !channels || *rate == 0 || *channels == 0) {
+    if ((!rate) || (!channels)) {
+        return std::nullopt;
+    }
+    if ((*rate == 0) || (*channels == 0)) {
         return std::nullopt;
     }
     return PayloadFormat{.payload_type = payload_type, .encoding = encoding, .sample_rate = *rate, .channels = *channels};
@@ -387,8 +390,9 @@ enum class RtpmapResult
     if (it != GROUPS.end()) {
         return it->second;
     }
-    auto const undefined = symbol.size() == 3 && symbol[0] == 'U' ? parse_number<uint32_t>(symbol.substr(1)) : std::nullopt;
-    return undefined && *undefined >= 1 && *undefined <= 64 ? undefined : std::nullopt;
+    auto const undefined = (symbol.size() == 3) && (symbol[0] == 'U') ? parse_number<uint32_t>(symbol.substr(1)) : std::nullopt;
+    uint32_t const count = undefined.value_or(0);
+    return (count >= 1) && (count <= 64) ? undefined : std::nullopt;
 }
 
 /// What an fmtp line's `;`-separated parameters (RFC 4855) say, each name in any case: the first well-formed
@@ -418,7 +422,8 @@ struct FormatParameters
     while (!parameters.empty()) {
         auto value = next_parameter(parameters);
         auto const name = next_field(value, '=');
-        if (equal_ignoring_case(name, "channel-order") && found.channel_order.empty() && channel_order_channels(value)) {
+        bool const first_order = equal_ignoring_case(name, "channel-order") && found.channel_order.empty();
+        if (first_order && channel_order_channels(value)) {
             found.channel_order = value;
         }
         found.ipmx = found.ipmx || equal_ignoring_case(name, "IPMX");
@@ -487,7 +492,8 @@ class Parser
         if (auto const done = end_media(); !done) {
             return std::unexpected(done.error());
         }
-        if (!seen_version_ || !seen_origin_ || !seen_name_ || !seen_timing_) {
+        bool const complete = seen_version_ && seen_origin_ && seen_name_ && seen_timing_;  // RFC 8866 Section 5
+        if (!complete) {
             return statusbar::failure(SdpError::missing_field);
         }
         if (session_.media.empty() && unsupported_media_) {
@@ -524,7 +530,7 @@ class Parser
         auto const kind = next_field(rest, ' ');
         auto const port = parse_number<uint16_t>(next_port(rest));
         auto const proto = next_field(rest, ' ');
-        skipping_ = kind != "audio" || proto != "RTP/AVP";
+        skipping_ = (kind != "audio") || (proto != "RTP/AVP");
         return skipping_ ? statusbar::success() : begin_audio_media(port, rest);
     }
 
@@ -538,7 +544,8 @@ class Parser
     /// Opens an audio media section offering the payload types listed in `rest`.
     auto begin_audio_media(std::optional<uint16_t> const port, std::string_view const rest) -> statusbar::Status
     {
-        if (!parse_offered(rest) || !port || offered_.empty()) {
+        bool const offered = parse_offered(rest) && (!offered_.empty());
+        if ((!offered) || (!port)) {
             return statusbar::failure(SdpError::malformed_line);
         }
         if (session_.media.size() >= Session::MAX_MEDIA) {
@@ -564,7 +571,7 @@ class Parser
         offered_.clear();
         while (!rest.empty()) {
             auto const payload_type = parse_number<uint8_t>(next_field(rest, ' '));
-            if (!payload_type || *payload_type > 127) {
+            if ((!payload_type) || (*payload_type > 127)) {
                 return false;
             }
             offered_.push_back(*payload_type);
@@ -594,7 +601,7 @@ class Parser
             return statusbar::success();
         }
         bool const all_static = std::ranges::all_of(offered_, [](uint8_t const pt) { return pt < 96; });
-        if (rtpmap_ == RtpmapResult::unsupported || all_static) {
+        if ((rtpmap_ == RtpmapResult::unsupported) || all_static) {
             unsupported_media_ = true;
             session_.media.pop_back();
             return statusbar::success();
@@ -633,7 +640,8 @@ class Parser
             return statusbar::success();
         }
         auto const* const handler = std::ranges::find(ATTRIBUTES, name, &AttributeHandler::name);
-        if (handler == ATTRIBUTES.end() || (handler->media_only && media_ == nullptr)) {
+        bool const applies = (handler != ATTRIBUTES.end()) && ((!handler->media_only) || (media_ != nullptr));
+        if (!applies) {
             return statusbar::success();
         }
         return (this->*handler->parse)(rest);
@@ -663,7 +671,8 @@ class Parser
             return std::unexpected(clock.error());
         }
         auto& slot = media_ != nullptr ? media_->media_clock : session_.media_clock;
-        if (!slot || !slot->direct_offset || clock->direct_offset) {
+        bool const holds_direct = slot && slot->direct_offset;
+        if ((!holds_direct) || clock->direct_offset) {
             slot = *clock;
         }
         return statusbar::success();
@@ -677,7 +686,7 @@ class Parser
             return statusbar::success();
         }
         auto const domain = parse_number<uint8_t>(rest.substr(PTPV2.size()));
-        if (domain && *domain <= 127) {
+        if (domain && (*domain <= 127)) {
             (media_ != nullptr ? media_->clock_domain : session_.clock_domain) = domain;
         }
         return statusbar::success();
@@ -751,7 +760,7 @@ class Parser
     auto fmtp_attribute(std::string_view rest) -> statusbar::Status
     {
         auto const payload_type = parse_number<uint8_t>(next_field(rest, ' '));
-        if (!payload_type || !std::ranges::contains(offered_, *payload_type)) {
+        if ((!payload_type) || (!std::ranges::contains(offered_, *payload_type))) {
             return statusbar::success();
         }
         merge(parameters_for(*payload_type), format_parameters(rest));
@@ -776,7 +785,7 @@ class Parser
     auto ptime_attribute(std::string_view const rest) -> statusbar::Status
     {
         auto const ptime = parse_ptime_us(rest);
-        if (!ptime || *ptime == 0) {
+        if ((!ptime) || (*ptime == 0)) {
             return statusbar::failure(SdpError::malformed_line);
         }
         media_->packet_time_us = *ptime;
@@ -787,7 +796,7 @@ class Parser
     auto maxptime_attribute(std::string_view const rest) -> statusbar::Status
     {
         auto const ptime = parse_ptime_us(rest);
-        if (ptime && *ptime != 0) {
+        if (ptime && (*ptime != 0)) {
             media_->max_packet_time_us = ptime;
         }
         return statusbar::success();
@@ -807,7 +816,10 @@ class Parser
     auto group_attribute(std::string_view rest) -> statusbar::Status
     {
         Group group{.semantics = std::string{next_field(rest, ' ')}};
-        if (media_ != nullptr || !detail::is_sdp_token(group.semantics) || session_.groups.size() >= Session::MAX_GROUPS) {
+        if (media_ != nullptr) {
+            return statusbar::success();
+        }
+        if ((!detail::is_sdp_token(group.semantics)) || (session_.groups.size() >= Session::MAX_GROUPS)) {
             return statusbar::success();
         }
         while (!rest.empty()) {
@@ -852,15 +864,15 @@ std::array<Parser::AttributeHandler, 12> const Parser::ATTRIBUTES{{
 /// Whether `references` name grandmasters alone: at least one, and none `traceable` (RFC 7273 Section 4.8).
 [[nodiscard]] auto names_grandmasters_alone(std::span<PtpReference const> const references) noexcept -> bool
 {
-    auto const named = [](PtpReference const& r) { return r.grandmaster.has_value() && !r.traceable; };
-    return !references.empty() && std::ranges::all_of(references, named);
+    auto const named = [](PtpReference const& r) { return r.grandmaster.has_value() && (!r.traceable); };
+    return (!references.empty()) && std::ranges::all_of(references, named);
 }
 
 }  // namespace
 
 auto PtpReference::same_clock(PtpReference const& other) const noexcept -> bool
 {
-    return grandmaster && other.grandmaster && *grandmaster == *other.grandmaster && domain == other.domain &&
+    return grandmaster && other.grandmaster && (*grandmaster == *other.grandmaster) && (domain == other.domain) &&
         same_protocol(version, other.version);
 }
 
@@ -875,7 +887,7 @@ auto duplicated_media(Session const& session) -> statusbar::sg14::inplace_vector
     for (auto const& tag : group->mids) {
         auto const media = std::ranges::find(session.media, tag, &Media::mid);
         auto const index = static_cast<size_t>(media - session.media.begin());
-        if (media != session.media.end() && !std::ranges::contains(found, index)) {
+        if ((media != session.media.end()) && (!std::ranges::contains(found, index))) {
             found.push_back(index);
         }
     }
@@ -895,7 +907,7 @@ auto leg_session(Session const& session, size_t const media) -> Session
 
 auto related_clocks(std::span<PtpReference const> const a, std::span<PtpReference const> const b) noexcept -> bool
 {
-    if (!names_grandmasters_alone(a) || !names_grandmasters_alone(b)) {
+    if ((!names_grandmasters_alone(a)) || (!names_grandmasters_alone(b))) {
         return true;
     }
     return std::ranges::any_of(
@@ -907,14 +919,15 @@ auto same_stream(Session const& session, size_t const a, size_t const b) noexcep
     auto const& x = session.media[a];
     auto const& y = session.media[b];
     bool const timed_alike =
-        x.frames_per_packet() == y.frames_per_packet() && session.effective_media_clock(x) == session.effective_media_clock(y);
-    return x.format() == y.format() && x.channel_order == y.channel_order && timed_alike;
+        (x.frames_per_packet() == y.frames_per_packet()) && (session.effective_media_clock(x) == session.effective_media_clock(y));
+    return (x.format() == y.format()) && (x.channel_order == y.channel_order) && timed_alike;
 }
 
 auto channel_order_channels(std::string_view order) noexcept -> std::optional<uint32_t>
 {
     constexpr std::string_view PREFIX = "SMPTE2110.(";
-    if (!order.starts_with(PREFIX) || !order.ends_with(')') || order.ends_with(",)")) {
+    bool const wrapped = order.starts_with(PREFIX) && order.ends_with(')');
+    if ((!wrapped) || order.ends_with(",)")) {
         return std::nullopt;
     }
     auto groups = order.substr(PREFIX.size(), order.size() - PREFIX.size() - 1);
@@ -940,7 +953,7 @@ auto parse(std::string_view text) -> statusbar::StatusValue<Session>
         if (line.empty()) {
             continue;
         }
-        if (line.size() < 2 || line[1] != '=') {
+        if ((line.size() < 2) || (line[1] != '=')) {
             return statusbar::failure(SdpError::malformed_line);
         }
         if (auto const status = parser.line(line[0], line.substr(2)); !status) {

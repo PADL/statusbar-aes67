@@ -17,7 +17,7 @@ namespace {
 
 void require_inside(std::span<uint8_t const> const input, std::span<uint8_t const> const view)
 {
-    if (!view.empty() && (view.data() < input.data() || view.data() + view.size() > input.data() + input.size())) {
+    if ((!view.empty()) && ((view.data() < input.data()) || ((view.data() + view.size()) > (input.data() + input.size())))) {
         std::abort();
     }
 }

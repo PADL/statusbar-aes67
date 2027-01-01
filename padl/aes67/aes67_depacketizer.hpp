@@ -53,12 +53,12 @@ class Depacketizer
         // RFC 3550 Appendix A.8 on the first packet of each drain (its index is the arrival time,
         // shared by the batch): transit = arrival - timestamp; J += (|D| - J) / 16, kept x16.
         uint32_t const transit = static_cast<uint32_t>(now_index) - timestamp;
-        if (have_transit_ && now_index != last_arrival_index_) {
+        if (have_transit_ && (now_index != last_arrival_index_)) {
             auto const d = static_cast<int32_t>(transit - last_transit_);
             uint32_t const magnitude = d < 0 ? 0U - static_cast<uint32_t>(d) : static_cast<uint32_t>(d);
             jitter_x16_ += magnitude - ((jitter_x16_ + 8) >> 4U);
         }
-        if (!have_transit_ || now_index != last_arrival_index_) {
+        if ((!have_transit_) || (now_index != last_arrival_index_)) {
             last_transit_ = transit;
             last_arrival_index_ = now_index;
             have_transit_ = true;

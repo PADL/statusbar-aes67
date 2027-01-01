@@ -77,7 +77,7 @@ struct ClockSample
     {
         return ClockSample{.reference_ns = reference_ns, .count = HOLD_COUNT};
     }
-    [[nodiscard]] constexpr auto is_hold() const noexcept -> bool { return rate_hz == 0 && count == HOLD_COUNT; }
+    [[nodiscard]] constexpr auto is_hold() const noexcept -> bool { return (rate_hz == 0) && (count == HOLD_COUNT); }
 };
 
 static_assert(sizeof(ClockSample) == 24);

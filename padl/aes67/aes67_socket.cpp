@@ -168,7 +168,7 @@ class RtcpSockets::Socket
         }
         return Read{
             .length = static_cast<size_t>(got),
-            .accepted = (header.msg_flags & MSG_TRUNC) == 0 && statusbar::net::destined_for(header, local_, interface_index_),
+            .accepted = ((header.msg_flags & MSG_TRUNC) == 0) && statusbar::net::destined_for(header, local_, interface_index_),
         };
     }
 
@@ -229,7 +229,8 @@ class UdpRtcpPort final : public RtcpPort
 {
     std::pair<std::vector<statusbar::ip::IPv4Address>, bool> found{};
     for (ifaddrs const* entry = list; entry != nullptr; entry = entry->ifa_next) {
-        if (entry->ifa_addr == nullptr || entry->ifa_addr->sa_family != AF_INET || name != entry->ifa_name) {
+        bool const ipv4 = (entry->ifa_addr != nullptr) && (entry->ifa_addr->sa_family == AF_INET);
+        if ((!ipv4) || (name != entry->ifa_name)) {
             continue;
         }
         sockaddr_in address{};
@@ -260,7 +261,7 @@ class UdpRtcpPort final : public RtcpPort
 [[nodiscard]] auto interface_mac(std::string_view const name) noexcept -> std::optional<statusbar::ieee::Eui48>
 {
     auto const mac = statusbar::net::read_interface_mac(name);
-    return mac && *mac != statusbar::ieee::Eui48{} ? mac : std::nullopt;
+    return mac && (*mac != statusbar::ieee::Eui48{}) ? mac : std::nullopt;
 }
 
 /// The options a receive socket needs: shared when asked, IP_PKTINFO, and for a group only its own traffic.
@@ -414,7 +415,7 @@ auto open_send_socket(InterfaceInfo const& interface, SendOptions const& options
 
 auto is_local(InterfaceInfo const& interface, statusbar::ip::IPv4Address const& address) noexcept -> bool
 {
-    return std::ranges::contains(interface.addresses, address) || (interface.loopback && address.octet(0) == 127);
+    return std::ranges::contains(interface.addresses, address) || (interface.loopback && (address.octet(0) == 127));
 }
 
 auto find_interface(std::string_view const name) -> statusbar::StatusValue<InterfaceInfo>

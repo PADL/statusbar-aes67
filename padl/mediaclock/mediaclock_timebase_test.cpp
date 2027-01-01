@@ -206,7 +206,7 @@ auto time_to_lock(TimebaseEstimator& fit, Source& source, int64_t& now, int64_t 
     int64_t const start = now;
     int64_t locked_at = 0;
     run_for(fit, source, now, limit_ns, [&](Timebase const&, bool) {
-        if (locked_at == 0 && fit.status().locked) {
+        if ((locked_at == 0) && fit.status().locked) {
             locked_at = now - start;
         }
     });
@@ -243,8 +243,8 @@ TEST(mediaclock_timebase, a_100_ppm_source_locks_within_its_window)
     EXPECT_FALSE(fit.timebase().running);
     int64_t const locked_at = time_to_lock(fit, source, now, 3'000 * MS);
     // 256 pairs spanning 250 ms, seen at the next 10 ms pass.
-    EXPECT_TRUE(locked_at >= 250 * MS);
-    EXPECT_TRUE(locked_at <= 270 * MS);
+    EXPECT_TRUE(locked_at >= (250 * MS));
+    EXPECT_TRUE(locked_at <= (270 * MS));
     auto const status = fit.status();
     EXPECT_TRUE(status.locked);
     EXPECT_TRUE(status.reference_present);
@@ -275,10 +275,10 @@ TEST(mediaclock_timebase, a_locked_fit_predicts_the_index_within_a_tenth_of_a_sa
         int64_t const expected = std::llround(source.source_ns_at(ahead)) + lo;
         uint64_t const got = clock.index_at(static_cast<uint64_t>(fit.timebase().to_domain(ahead)));
         uint64_t const want = clock.index_at(static_cast<uint64_t>(expected));
-        indices_agree = indices_agree && (got - want + 1) <= 2;  // floor boundaries only
+        indices_agree = indices_agree && ((got - want + 1) <= 2);  // floor boundaries only
     });
     EXPECT_TRUE(fit.status().locked);
-    EXPECT_TRUE(static_cast<double>(hi - lo) < SAMPLE_NS / 10);
+    EXPECT_TRUE(static_cast<double>(hi - lo) < (SAMPLE_NS / 10));
     EXPECT_TRUE(indices_agree);
 }
 
@@ -301,16 +301,16 @@ TEST(mediaclock_timebase, a_phase_step_resets_and_relocks_without_a_jump_in_doma
         continuity.observe(before, fit.timebase(), now);
         auto const status = fit.status();
         saw_holdover = saw_holdover || status.holdover;
-        if (relocked_at == 0 && saw_holdover && status.locked) {
+        if ((relocked_at == 0) && saw_holdover && status.locked) {
             relocked_at = now - step_at;
         }
         EXPECT_TRUE(fit.timebase().running);
     });
     auto const status = fit.status();
     EXPECT_EQ(status.steps, uint32_t{1});
-    EXPECT_TRUE(status.last_step_ns > step_at && status.last_step_ns <= step_at + PASS_NS);
+    EXPECT_TRUE((status.last_step_ns > step_at) && (status.last_step_ns <= (step_at + PASS_NS)));
     EXPECT_TRUE(saw_holdover);
-    EXPECT_TRUE(relocked_at > 250 * MS && relocked_at <= 280 * MS);
+    EXPECT_TRUE((relocked_at > (250 * MS)) && (relocked_at <= (280 * MS)));
     EXPECT_TRUE(status.locked);
     EXPECT_TRUE(std::fabs(status.rate_offset_ppm) < 0.1);
     EXPECT_EQ(fit.timebase().epoch, uint32_t{2});
@@ -350,7 +350,7 @@ TEST(mediaclock_timebase, an_outlier_while_the_window_fills_does_not_delay_the_l
     run_for(fit, source, now, 100 * MS);
     source.outliers(1, 100'000);
     int64_t const locked_at = time_to_lock(fit, source, now, 3'000 * MS);
-    EXPECT_TRUE(locked_at >= 150 * MS && locked_at <= 170 * MS);
+    EXPECT_TRUE((locked_at >= (150 * MS)) && (locked_at <= (170 * MS)));
     EXPECT_EQ(fit.status().outliers, uint32_t{1});
     EXPECT_EQ(fit.status().steps, uint32_t{0});
 }
@@ -362,7 +362,7 @@ TEST(mediaclock_timebase, sparse_pairs_lock_after_four_reports)
     int64_t now = NOW_NS;
     int64_t const locked_at = time_to_lock(fit, source, now, 10'000 * MS);
     // Reports at 0, 1, 2 and 3 s (less 100 ppm): locked by the pass after the fourth.
-    EXPECT_TRUE(locked_at > 2'990 * MS && locked_at <= 3'000 * MS);
+    EXPECT_TRUE((locked_at > (2'990 * MS)) && (locked_at <= (3'000 * MS)));
     run_for(fit, source, now, 30'000 * MS);
     auto const status = fit.status();
     EXPECT_TRUE(status.locked);
@@ -377,7 +377,7 @@ TEST(mediaclock_timebase, crf_pairs_lock_in_a_quarter_second)
     int64_t now = NOW_NS;
     int64_t const locked_at = time_to_lock(fit, source, now, 3'000 * MS);
     // 128 pairs spanning 254 ms, seen at the next 10 ms pass.
-    EXPECT_TRUE(locked_at >= 250 * MS && locked_at <= 260 * MS);
+    EXPECT_TRUE((locked_at >= (250 * MS)) && (locked_at <= (260 * MS)));
     run_for(fit, source, now, 5'000 * MS);
     auto const status = fit.status();
     EXPECT_TRUE(status.locked);
@@ -418,7 +418,7 @@ TEST(mediaclock_timebase, phc_pairs_lock_within_a_second)
     int64_t now = NOW_NS;
     int64_t const locked_at = time_to_lock(fit, source, now, 5'000 * MS);
     // 16 pairs spanning 937.5 ms, seen at the next 10 ms pass.
-    EXPECT_TRUE(locked_at >= 930 * MS && locked_at <= 950 * MS);
+    EXPECT_TRUE((locked_at >= (930 * MS)) && (locked_at <= (950 * MS)));
     run_for(fit, source, now, 10'000 * MS);
     auto const status = fit.status();
     EXPECT_TRUE(status.locked);
@@ -464,24 +464,24 @@ TEST(mediaclock_timebase, an_absolute_fit_jumps_with_its_source)
     run_for(fit, source, now, 5'000 * MS, [&](Timebase const& before, bool changed) {
         Timebase const after = fit.timebase();
         max_publish_jump = std::max(max_publish_jump, std::abs(after.to_domain(now) - before.to_domain(now)));
-        if (stopped_at == 0 && !after.running) {
+        if ((stopped_at == 0) && (!after.running)) {
             stopped_at = now - step_at;
             EXPECT_TRUE(changed);
             EXPECT_FALSE(fit.status().holdover);
         }
-        if (relocked_at == 0 && stopped_at != 0 && after.running) {
+        if ((relocked_at == 0) && (stopped_at != 0) && after.running) {
             relocked_at = now - step_at;
         }
     });
     auto const status = fit.status();
     // Stopped at the third held pair; the window restarts from them and locks 16 pairs on.
-    EXPECT_TRUE(stopped_at > 0 && stopped_at <= 200 * MS);
-    EXPECT_TRUE(relocked_at > 930 * MS && relocked_at <= 1'010 * MS);
+    EXPECT_TRUE((stopped_at > 0) && (stopped_at <= (200 * MS)));
+    EXPECT_TRUE((relocked_at > (930 * MS)) && (relocked_at <= (1'010 * MS)));
     EXPECT_TRUE(status.locked);
     EXPECT_EQ(status.steps, uint32_t{1});
     EXPECT_EQ(fit.timebase().epoch, uint32_t{2});
     EXPECT_TRUE(std::fabs(status.rate_offset_ppm + 20.0) < 0.1);
-    EXPECT_TRUE(max_publish_jump > JUMP_NS - MS && max_publish_jump < JUMP_NS + MS);
+    EXPECT_TRUE((max_publish_jump > (JUMP_NS - MS)) && (max_publish_jump < (JUMP_NS + MS)));
     EXPECT_TRUE(std::abs(fit.timebase().to_domain(now + PASS_NS) - source.absolute_ns_at(now + PASS_NS)) < 50);
 }
 
@@ -579,28 +579,28 @@ TEST(mediaclock_timebase, a_silent_source_holds_over_then_unlocks)
     // No pairs: holdover once the reference times out, on the last timebase (published unlocked), for 5 s.
     int64_t holdover_at = 0;
     int64_t unlocked_at = 0;
-    while (now < silent_at + (6'000 * MS)) {
+    while (now < (silent_at + (6'000 * MS))) {
         now += PASS_NS;
         source.skip_until(now);
         bool const changed = fit.update(now);
         auto const status = fit.status();
-        if (holdover_at == 0 && status.holdover) {
+        if ((holdover_at == 0) && status.holdover) {
             holdover_at = now - silent_at;
         }
-        if (unlocked_at == 0 && !status.locked && !status.holdover) {
+        if ((unlocked_at == 0) && (!status.locked) && (!status.holdover)) {
             unlocked_at = now - silent_at;
             EXPECT_TRUE(changed);
             EXPECT_FALSE(fit.timebase().running);
         }
         if (unlocked_at == 0) {  // one publish, entering holdover: the same timebase, no longer locked
-            EXPECT_EQ(changed, now - silent_at == holdover_at);
+            EXPECT_EQ(changed, (now - silent_at) == holdover_at);
             Timebase held = last;
             held.locked = status.locked;
             EXPECT_TRUE(fit.timebase() == held);
         }
     }
-    EXPECT_TRUE(holdover_at >= 100 * MS && holdover_at <= 110 * MS);
-    EXPECT_TRUE(unlocked_at > 5'000 * MS && unlocked_at <= 5'010 * MS);
+    EXPECT_TRUE((holdover_at >= (100 * MS)) && (holdover_at <= (110 * MS)));
+    EXPECT_TRUE((unlocked_at > (5'000 * MS)) && (unlocked_at <= (5'010 * MS)));
     EXPECT_FALSE(fit.status().reference_present);
 
     // The source returns: it relocks on the timebase it left, without a jump.
@@ -650,7 +650,7 @@ TEST(mediaclock_timebase, a_phase_follower_runs_before_its_first_lock)
     EXPECT_TRUE(fit.update(NOW_NS));
     EXPECT_FALSE(fit.update(NOW_NS + PASS_NS));
     auto const timebase = fit.timebase();
-    EXPECT_TRUE(timebase.running && timebase.rate_offset == 0.0 && timebase.restarts == 0);
+    EXPECT_TRUE(timebase.running && (timebase.rate_offset == 0.0) && (timebase.restarts == 0));
     EXPECT_EQ(timebase.to_domain(NOW_NS), NOW_NS);
     EXPECT_FALSE(fit.status().locked || fit.status().holdover);
 }
@@ -667,7 +667,7 @@ TEST(mediaclock_timebase, a_phase_follower_lands_the_source_frames_on_its_grid)
     run_for(fit, source, now, 3'000 * MS, [&](Timebase const& before, bool) { continuity.observe(before, fit.timebase(), now); });
     EXPECT_TRUE(fit.status().locked);
     EXPECT_TRUE(std::fabs(fit.status().rate_offset_ppm - 12.0) < 0.1);
-    EXPECT_TRUE(continuity.max_publish_jump <= static_cast<int64_t>(SAMPLE_NS / 2) + 1);
+    EXPECT_TRUE(continuity.max_publish_jump <= (static_cast<int64_t>(SAMPLE_NS / 2) + 1));
     int64_t worst = 0;
     for (uint64_t event = 0; event < 1'000; ++event) {
         int64_t const ptp = source.ptp_of_frame((event * 96) + 96'000);
@@ -685,12 +685,12 @@ TEST(mediaclock_timebase, a_phase_follower_holds_over_without_end)
     int64_t now = NOW_NS;
     run_for(fit, source, now, 1'000 * MS);
     auto const locked = fit.timebase();
-    EXPECT_TRUE(fit.status().locked && locked.restarts == 1);
+    EXPECT_TRUE(fit.status().locked && (locked.restarts == 1));
     silent_for(fit, source, now, 60'000 * MS);
     auto const held = fit.timebase();
-    EXPECT_TRUE(held.running && fit.status().holdover && !fit.status().reference_present);
+    EXPECT_TRUE(held.running && fit.status().holdover && (!fit.status().reference_present));
     EXPECT_EQ(held.restarts, uint16_t{2});
-    EXPECT_TRUE(held.to_domain(now) == locked.to_domain(now) && held.rate_offset == locked.rate_offset);
+    EXPECT_TRUE((held.to_domain(now) == locked.to_domain(now)) && (held.rate_offset == locked.rate_offset));
 }
 
 // Each stimulus is one restart: the first lock, the CRF stopping, the CRF back in a new epoch (a restart or a
@@ -702,7 +702,7 @@ TEST(mediaclock_timebase, each_lock_and_each_loss_is_one_restart)
     int64_t now = NOW_NS;
     std::vector<uint16_t> seen;
     auto const watch = [&](Timebase const& before, bool changed) {
-        EXPECT_TRUE(changed || fit.timebase().restarts == before.restarts);
+        EXPECT_TRUE(changed || (fit.timebase().restarts == before.restarts));
         if (fit.timebase().restarts != before.restarts) {
             seen.push_back(fit.timebase().restarts);
         }
@@ -715,7 +715,7 @@ TEST(mediaclock_timebase, each_lock_and_each_loss_is_one_restart)
     source.restart(48000, 96, 5e-6);
     bool absent = false;
     run_for(fit, source, now, 2'000 * MS, [&](Timebase const& before, bool changed) {
-        absent = absent || !fit.status().reference_present;
+        absent = absent || (!fit.status().reference_present);
         watch(before, changed);
     });
     EXPECT_FALSE(absent);
@@ -734,15 +734,15 @@ TEST(mediaclock_timebase, free_running_returns_to_the_reference_rate_with_one_re
     int64_t now = NOW_NS;
     run_for(fit, source, now, 1'000 * MS);
     auto const followed = fit.timebase();
-    EXPECT_TRUE(fit.status().locked && followed.restarts == 1);
+    EXPECT_TRUE(fit.status().locked && (followed.restarts == 1));
     fit.free_run(now);
     EXPECT_TRUE(fit.update(now));
     auto const free = fit.timebase();
-    EXPECT_TRUE(free.running && free.rate_offset == 0.0 && free.restarts == 2 && free.epoch == followed.epoch + 1);
+    EXPECT_TRUE(free.running && (free.rate_offset == 0.0) && (free.restarts == 2) && (free.epoch == (followed.epoch + 1)));
     EXPECT_EQ(free.to_domain(now), followed.to_domain(now));
     fit.free_run(now + PASS_NS);
     silent_for(fit, source, now, 1'000 * MS);
-    EXPECT_TRUE(fit.timebase() == free && !fit.status().locked && !fit.status().holdover);
+    EXPECT_TRUE((fit.timebase() == free) && (!fit.status().locked) && (!fit.status().holdover));
 }
 
 // A CRF that comes back too briefly to lock and goes again is no second loss, and a follower never re-anchors
@@ -772,7 +772,7 @@ TEST(mediaclock_timebase, a_lock_regained_in_place_is_no_restart)
     Source source{48000, 96, 5e-6, 200};
     int64_t now = NOW_NS;
     run_for(fit, source, now, 2'000 * MS);
-    EXPECT_TRUE(fit.status().locked && fit.timebase().restarts == 1);
+    EXPECT_TRUE(fit.status().locked && (fit.timebase().restarts == 1));
     source.set_jitter(4'000);  // an RMS residual just past lock_rms_ns, steps under step_threshold_ns
     bool lost = false;
     run_for(fit, source, now, 3'000 * MS, [&](Timebase const&, bool) { lost = lost || fit.status().holdover; });
@@ -795,7 +795,7 @@ TEST(mediaclock_timebase, a_continuous_fit_counts_no_restarts)
     source.restart(48000, 96, 5e-6);
     auto const before = fit.timebase();
     fit.free_run(now);
-    EXPECT_TRUE(fit.timebase() == before && !fit.update(now));
+    EXPECT_TRUE((fit.timebase() == before) && (!fit.update(now)));
     run_for(fit, source, now, 1'000 * MS);
     EXPECT_TRUE(fit.status().locked);
     EXPECT_EQ(fit.timebase().epoch, uint32_t{2});
@@ -864,7 +864,7 @@ TEST(mediaclock_timebase, sender_reports_at_one_a_second_lock_as_before)
             now += PASS_NS;
             source.feed_until(fit, now);
             same.feed_until(before, now);
-            agree = agree && fit.update(now) == before.update(now) && fit.status().locked == before.status().locked;
+            agree = agree && (fit.update(now) == before.update(now)) && (fit.status().locked == before.status().locked);
             worst = std::max(worst, std::abs(fit.timebase().to_domain(now) - before.timebase().to_domain(now)));
         }
     };
@@ -875,7 +875,7 @@ TEST(mediaclock_timebase, sender_reports_at_one_a_second_lock_as_before)
     source.skip_until(now + (8'000 * MS));
     same.skip_until(now + (8'000 * MS));
     pass(30'000 * MS);
-    EXPECT_TRUE(agree && fit.status().locked && fit.status().steps == 1);
+    EXPECT_TRUE(agree && fit.status().locked && (fit.status().steps == 1));
     EXPECT_TRUE(worst <= 1);
 }
 
@@ -886,10 +886,10 @@ TEST(mediaclock_timebase, a_hundred_reports_a_second_lock_within_three_seconds)
     Source source{48000, 480, 37e-6, 1'000};
     int64_t now = NOW_NS;
     int64_t const locked_at = time_to_lock(fit, source, now, 10'000 * MS);
-    EXPECT_TRUE(locked_at >= 2'500 * MS && locked_at <= 2'520 * MS);
+    EXPECT_TRUE((locked_at >= (2'500 * MS)) && (locked_at <= (2'520 * MS)));
     run_for(fit, source, now, 20'000 * MS);
     auto const status = fit.status();
-    EXPECT_TRUE(status.locked && status.pairs >= 1'499 && status.pairs <= 1'502);
+    EXPECT_TRUE(status.locked && (status.pairs >= 1'499) && (status.pairs <= 1'502));
     EXPECT_TRUE(std::fabs(status.rate_offset_ppm - 37.0) < 0.01);
 }
 
@@ -924,7 +924,7 @@ TEST(mediaclock_timebase, a_publish_at_a_hundred_reports_a_second_moves_the_time
         continuity.observe(before, fit.timebase(), now);
         publishes += changed ? 1 : 0;
     });
-    EXPECT_TRUE(fit.status().locked && publishes > 5'000);
+    EXPECT_TRUE(fit.status().locked && (publishes > 5'000));
     EXPECT_TRUE(continuity.max_publish_jump < 20);
 }
 
@@ -935,9 +935,9 @@ TEST(mediaclock_timebase, a_report_every_four_seconds_locks_after_four)
     Source source{48000, 192000, 20e-6, 1'000};
     int64_t now = NOW_NS;
     int64_t const locked_at = time_to_lock(fit, source, now, 30'000 * MS);
-    EXPECT_TRUE(locked_at > 11'990 * MS && locked_at <= 12'000 * MS);
+    EXPECT_TRUE((locked_at > (11'990 * MS)) && (locked_at <= (12'000 * MS)));
     run_for(fit, source, now, 60'000 * MS);
-    EXPECT_TRUE(fit.status().locked && fit.status().pairs == TimebaseEstimator::MIN_SPAN_PAIRS);
+    EXPECT_TRUE(fit.status().locked && (fit.status().pairs == TimebaseEstimator::MIN_SPAN_PAIRS));
     EXPECT_TRUE(std::fabs(fit.status().rate_offset_ppm - 20.0) < 0.1);
 }
 
@@ -952,17 +952,17 @@ TEST(mediaclock_timebase, a_retuned_follower_keeps_its_timebase_and_its_restarts
     fit.retune(now, TimebaseEstimatorParams::rtcp_sender_reports());  // left at now: one restart, no stale timebase
     EXPECT_TRUE(fit.update(now));
     auto const left = fit.timebase();
-    EXPECT_TRUE(left.restarts == followed.restarts + 1 && left.rate_offset == 0.0 && !left.locked);
+    EXPECT_TRUE((left.restarts == (followed.restarts + 1)) && (left.rate_offset == 0.0) && (!left.locked));
     EXPECT_EQ(left.to_domain(now), followed.to_domain(now));
     EXPECT_FALSE(fit.update(now));
     auto const& params = fit.params();
-    EXPECT_TRUE(params.follow_phase && !params.absolute && params.window_span_ns == 15'000'000'000);
-    EXPECT_TRUE(params.window_pairs == 2048 && params.lock_pairs == 4 && params.step_pairs == 2);
+    EXPECT_TRUE(params.follow_phase && (!params.absolute) && (params.window_span_ns == 15'000'000'000));
+    EXPECT_TRUE((params.window_pairs == 2048) && (params.lock_pairs == 4) && (params.step_pairs == 2));
     Source reports{48000, 480, -8e-6, 200};
     reports.restart(48000, 480, -8e-6);
     run_for(fit, reports, now, 5'000 * MS);
-    EXPECT_TRUE(fit.status().locked && std::fabs(fit.status().rate_offset_ppm + 8.0) < 0.1);
-    EXPECT_TRUE(fit.timebase().restarts == left.restarts + 1 && fit.timebase().epoch == left.epoch + 1);
+    EXPECT_TRUE(fit.status().locked && (std::fabs(fit.status().rate_offset_ppm + 8.0) < 0.1));
+    EXPECT_TRUE((fit.timebase().restarts == (left.restarts + 1)) && (fit.timebase().epoch == (left.epoch + 1)));
 }
 
 // A fit that is no follower keeps its preset, window and timebase: a source switch rebuilds it instead.
@@ -975,8 +975,8 @@ TEST(mediaclock_timebase, a_retune_of_a_fit_that_does_not_follow_changes_nothing
     auto const timebase = fit.timebase();
     auto const pairs = fit.status().pairs;
     fit.retune(now, TimebaseEstimatorParams::rtcp_sender_reports());
-    EXPECT_TRUE(fit.timebase() == timebase && fit.status().pairs == pairs && fit.status().locked);
-    EXPECT_TRUE(fit.params().window_pairs == 1024 && fit.params().lock_pairs == 128 && !fit.params().follow_phase);
+    EXPECT_TRUE((fit.timebase() == timebase) && (fit.status().pairs == pairs) && fit.status().locked);
+    EXPECT_TRUE((fit.params().window_pairs == 1024) && (fit.params().lock_pairs == 128) && (!fit.params().follow_phase));
 }
 
 // A sender 9 us off the PTP grid and 30 ppm slow: once followed, each report's frame is on the domain's grid.
@@ -988,8 +988,8 @@ TEST(mediaclock_timebase, a_follower_of_sender_reports_lands_their_frames_on_its
     int64_t now = NOW_NS;
     Continuity continuity;
     run_for(fit, source, now, 5'000 * MS, [&](Timebase const& before, bool) { continuity.observe(before, fit.timebase(), now); });
-    EXPECT_TRUE(fit.status().locked && fit.timebase().restarts == 1);
-    EXPECT_TRUE(continuity.max_publish_jump <= static_cast<int64_t>(SAMPLE_NS / 2) + 1);
+    EXPECT_TRUE(fit.status().locked && (fit.timebase().restarts == 1));
+    EXPECT_TRUE(continuity.max_publish_jump <= (static_cast<int64_t>(SAMPLE_NS / 2) + 1));
     int64_t worst = 0;
     for (uint64_t report = 0; report < 1'000; ++report) {
         int64_t const ptp = source.ptp_of_frame((report * 480) + 480'000);
@@ -1008,13 +1008,13 @@ TEST(mediaclock_timebase, a_follower_that_loses_its_reports_holds_its_timebase_a
     run_for(fit, source, now, 5'000 * MS);
     auto const locked = fit.timebase();
     silent_for(fit, source, now, 900 * MS);
-    EXPECT_TRUE(fit.status().reference_present && fit.timebase().restarts == 1);
+    EXPECT_TRUE(fit.status().reference_present && (fit.timebase().restarts == 1));
     silent_for(fit, source, now, 200 * MS);
     auto const held = fit.timebase();
-    EXPECT_TRUE(held.running && fit.status().holdover && held.restarts == 2);
-    EXPECT_TRUE(held.to_domain(now) == locked.to_domain(now) && held.rate_offset == locked.rate_offset);
+    EXPECT_TRUE(held.running && fit.status().holdover && (held.restarts == 2));
+    EXPECT_TRUE((held.to_domain(now) == locked.to_domain(now)) && (held.rate_offset == locked.rate_offset));
     run_for(fit, source, now, 5'000 * MS);
-    EXPECT_TRUE(fit.status().locked && fit.timebase().restarts == 3);
+    EXPECT_TRUE(fit.status().locked && (fit.timebase().restarts == 3));
 }
 
 // RFC 3550's randomised interval (Section 6.3.1: Td of 5 s times 0.5 to 1.5, over 1.21828), an hour of it: one lock
@@ -1031,7 +1031,7 @@ TEST(mediaclock_timebase, a_randomised_rfc_3550_sender_locks_once_and_stays_lock
     };
     int locks = 0;
     bool was_locked = false;
-    for (int64_t now = NOW_NS; now < NOW_NS + (3'600'000 * MS); now += PASS_NS) {
+    for (int64_t now = NOW_NS; now < (NOW_NS + (3'600'000 * MS)); now += PASS_NS) {
         for (; ptp_for(count) <= now;) {
             fit.feed(ClockSample{static_cast<uint64_t>(ptp_for(count)), count, 48000, 1});
             rng ^= rng << 13U;
@@ -1042,11 +1042,11 @@ TEST(mediaclock_timebase, a_randomised_rfc_3550_sender_locks_once_and_stays_lock
         }
         (void)fit.update(now);
         bool const locked = fit.status().locked;
-        locks += locked && !was_locked ? 1 : 0;
+        locks += locked && (!was_locked) ? 1 : 0;
         was_locked = locked;
     }
     EXPECT_EQ(locks, 1);
-    EXPECT_TRUE(was_locked && fit.timebase().restarts == 1);
+    EXPECT_TRUE(was_locked && (fit.timebase().restarts == 1));
 }
 
 // At IPMX's cadence a 20 ms excursion of 50 us in the reports' times (a sender's hiccup: two reports) is two outliers,
@@ -1058,17 +1058,17 @@ TEST(mediaclock_timebase, a_twenty_millisecond_excursion_at_a_hundred_reports_a_
     int64_t now = NOW_NS;
     run_for(fit, source, now, 5'000 * MS);
     auto const before = fit.timebase();
-    EXPECT_TRUE(fit.status().locked && before.restarts == 1);
+    EXPECT_TRUE(fit.status().locked && (before.restarts == 1));
     source.outliers(2, 50'000);
     run_for(fit, source, now, 5'000 * MS);
-    EXPECT_TRUE(fit.status().locked && fit.status().steps == 0 && fit.status().outliers == 2);
-    EXPECT_TRUE(fit.timebase().restarts == before.restarts && fit.timebase().epoch == before.epoch);
+    EXPECT_TRUE(fit.status().locked && (fit.status().steps == 0) && (fit.status().outliers == 2));
+    EXPECT_TRUE((fit.timebase().restarts == before.restarts) && (fit.timebase().epoch == before.epoch));
     source.step(-50'000);
     int64_t const stepped = now;
     run_for(fit, source, now, 1'900 * MS);
     EXPECT_EQ(fit.status().steps, uint32_t{0});
     run_for(fit, source, now, 6'000 * MS);
-    EXPECT_TRUE(fit.status().steps == 1 && fit.status().last_step_ns >= stepped && fit.status().locked);
+    EXPECT_TRUE((fit.status().steps == 1) && (fit.status().last_step_ns >= stepped) && fit.status().locked);
     EXPECT_EQ(fit.timebase().restarts, static_cast<uint16_t>(before.restarts + 1));
 }
 
@@ -1080,11 +1080,11 @@ TEST(mediaclock_timebase, the_timebase_says_whether_the_fit_is_locked)
     Source source{48000, 480, 12e-6, 500};
     int64_t now = NOW_NS;
     run_for(fit, source, now, 1'000 * MS);
-    EXPECT_TRUE(fit.timebase().running && !fit.timebase().locked);
+    EXPECT_TRUE(fit.timebase().running && (!fit.timebase().locked));
     run_for(fit, source, now, 3'000 * MS);
     EXPECT_TRUE(fit.timebase().locked);
     silent_for(fit, source, now, 1'500 * MS);
-    EXPECT_TRUE(fit.timebase().running && !fit.timebase().locked && fit.status().holdover);
+    EXPECT_TRUE(fit.timebase().running && (!fit.timebase().locked) && fit.status().holdover);
 }
 
 // Every move of the source is counted with its instant on the source's timescale and its size: a step of a locked
@@ -1163,7 +1163,7 @@ TEST(mediaclock_timebase, a_reference_step_moves_a_follower_s_timebase_with_it)
         run_for(fit, source, now, 2'000 * MS, [&](Timebase const& b, bool) { continuity.observe(b, fit.timebase(), now); });
         auto const after = fit.timebase();
         EXPECT_TRUE(fit.status().locked && after.locked);
-        EXPECT_TRUE(after.epoch == before.epoch && after.restarts == before.restarts);
+        EXPECT_TRUE((after.epoch == before.epoch) && (after.restarts == before.restarts));
         EXPECT_EQ(after.reference_shift_ns, step);  // the stepped timescale's, as a reader checks
         EXPECT_EQ(fit.status().steps, uint32_t{0});
         EXPECT_TRUE(continuity.max_publish_jump < 50);
@@ -1255,7 +1255,7 @@ TEST(mediaclock_timebase, a_reference_step_while_a_step_is_held_keeps_its_size)
     run_for(fit, source, now, 5'000 * MS);
     source.step(-50'000);
     run_for(fit, source, now, 1'000 * MS);  // some hundred reports held
-    EXPECT_TRUE(fit.status().step_suspected && fit.status().discontinuities == 0);
+    EXPECT_TRUE(fit.status().step_suspected && (fit.status().discontinuities == 0));
     constexpr int64_t STEP_NS = 1'000'000;
     source.step(-STEP_NS);
     now += STEP_NS;
@@ -1304,7 +1304,7 @@ TEST(mediaclock_timebase, a_reference_step_moves_an_independent_absolute_fit)
         Continuity continuity;
         run_for(fit, source, now, 3'000 * MS, [&](Timebase const& b, bool) { continuity.observe(b, fit.timebase(), now); });
         auto const after = fit.timebase();
-        EXPECT_TRUE(fit.status().locked && after.locked && after.epoch == before.epoch);
+        EXPECT_TRUE(fit.status().locked && after.locked && (after.epoch == before.epoch));
         EXPECT_EQ(fit.status().steps, uint32_t{0});
         EXPECT_EQ(after.reference_shift_ns, step);
         EXPECT_TRUE(continuity.max_publish_jump < 50);

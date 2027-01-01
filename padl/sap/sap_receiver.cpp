@@ -50,9 +50,9 @@ constexpr int64_t EXPIRY_PERIOD_NS = 1'000'000'000;
         return false;
     }
     if (line) {
-        return entry.key == line->key && line->version >= entry.session.session_version;
+        return (entry.key == line->key) && (line->version >= entry.session.session_version);
     }
-    return message.message_id_hash != 0 && entry.message_id_hash == message.message_id_hash;
+    return (message.message_id_hash != 0) && (entry.message_id_hash == message.message_id_hash);
 }
 
 /// A re-announcement of a known entry, from the origin that announced it: an event when its description changed,
@@ -95,7 +95,7 @@ constexpr int64_t EXPIRY_PERIOD_NS = 1'000'000'000;
         return set;
     }
     for (size_t i = 0; i < groups.size(); ++i) {
-        if (auto joined = statusbar::net::join_group(fd, groups[i], interface_index); !joined && i == 0) {
+        if (auto joined = statusbar::net::join_group(fd, groups[i], interface_index); (!joined) && (i == 0)) {
             return statusbar::failure(joined.error());
         }
     }
@@ -132,7 +132,7 @@ auto read_origin_line(std::string_view const sdp) -> std::optional<OriginLine>
 {
     auto const line = without_line_ending(origin_line(sdp));
     sdp::Session session;
-    if (line.empty() || !sdp::parse_origin_line(line.substr(2), session)) {
+    if (line.empty() || (!sdp::parse_origin_line(line.substr(2), session))) {
         return std::nullopt;
     }
     return OriginLine{.key = session_key(session), .version = session.session_version};
@@ -141,7 +141,7 @@ auto read_origin_line(std::string_view const sdp) -> std::optional<OriginLine>
 auto announced_from(
     sdp::Session const& session, statusbar::ip::IPv4Address const& sap_origin, statusbar::ip::IPv4Address const& origin) -> bool
 {
-    return sap_origin == origin || statusbar::ip::parse_ipv4(session.origin_address) == origin;
+    return (sap_origin == origin) || (statusbar::ip::parse_ipv4(session.origin_address) == origin);
 }
 
 auto subscription_matches(
@@ -153,7 +153,7 @@ auto subscription_matches(
     if (session.name != name) {
         return false;
     }
-    if (origin.empty() || session.origin_address == origin) {
+    if (origin.empty() || (session.origin_address == origin)) {
         return true;  // unpinned, or pinned by its o= text (a host name too)
     }
     auto const pinned = statusbar::ip::parse_ipv4(origin);
@@ -171,7 +171,7 @@ auto SapDirectory::handle(SapMessage const& message, int64_t const now_ns) -> st
 auto SapDirectory::deleted_entry(SapMessage const& message) -> std::vector<Entry>::iterator
 {
     auto const line = read_origin_line(message.sdp);
-    if (!line && !origin_line(message.sdp).empty()) {
+    if ((!line) && (!origin_line(message.sdp).empty())) {
         return entries_.end();  // an o= line that does not read names nothing
     }
     return std::ranges::find_if(entries_, [&](Entry const& entry) { return deletion_names(entry, message, line); });
@@ -215,12 +215,12 @@ auto SapDirectory::add_entry(SessionKey key, sdp::Session session, SapMessage co
 auto SapDirectory::make_room(statusbar::ip::IPv4Address const& origin) -> std::optional<Entry>
 {
     bool const own = static_cast<size_t>(std::ranges::count(entries_, origin, &Entry::sap_origin)) >= MAX_SESSIONS_PER_ORIGIN;
-    if (!own && entries_.size() < MAX_SESSIONS) {
+    if ((!own) && (entries_.size() < MAX_SESSIONS)) {
         return std::nullopt;
     }
     // One origin cannot flood out the others' sessions: past its share it replaces its own.
     auto const age = [&](Entry const& e) {
-        return own && e.sap_origin != origin ? std::numeric_limits<int64_t>::max() : e.last_seen_ns;
+        return own && (e.sap_origin != origin) ? std::numeric_limits<int64_t>::max() : e.last_seen_ns;
     };
     return remove_entry(std::ranges::min_element(entries_, {}, age));
 }
@@ -236,7 +236,7 @@ auto SapDirectory::admit(std::span<uint8_t const> const packet, statusbar::ip::I
     -> std::optional<SapMessage>
 {
     auto message = packet.size() <= MAX_PACKET ? parse_sap_packet(packet) : std::nullopt;
-    if (!message || message->origin != source) {
+    if ((!message) || (message->origin != source)) {
         return std::nullopt;
     }
     return std::move(message);
@@ -253,7 +253,7 @@ auto SapDirectory::expire(int64_t const now_ns) -> std::vector<Event>
 {
     std::vector<Event> events;
     std::erase_if(entries_, [&](Entry& entry) {
-        if (now_ns - entry.last_seen_ns <= timeout_ns_) {
+        if ((now_ns - entry.last_seen_ns) <= timeout_ns_) {
             return false;
         }
         events.push_back(Event{.kind = Kind::timed_out, .entry = std::move(entry)});
@@ -321,7 +321,7 @@ auto SapReceiver::receive_one(int64_t const now_ns) -> bool
 
 void SapReceiver::deliver(std::optional<SapDirectory::Event> const& event)
 {
-    if (!event || !handler_) {
+    if ((!event) || (!handler_)) {
         return;
     }
     if (event->evicted) {

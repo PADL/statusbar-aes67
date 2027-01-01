@@ -27,7 +27,7 @@ auto parse_sender_report(uint8_t const count, std::span<uint8_t const> const bod
     quadlet_t ssrc{};
     SenderInfo info{};
     size_t const blocks = size_t{count} * ReportBlock::LENGTH;
-    if (!reader.parse(&ssrc).parse(&info) || body.size() - reader.position() < blocks) {
+    if ((!reader.parse(&ssrc).parse(&info)) || ((body.size() - reader.position()) < blocks)) {
         return std::nullopt;
     }
     return RtcpSenderReport{
@@ -41,7 +41,7 @@ auto parse_sender_report(uint8_t const count, std::span<uint8_t const> const bod
 auto parse_receiver_report(uint8_t const count, std::span<uint8_t const> const body) noexcept -> std::optional<RtcpReceiverReport>
 {
     size_t const blocks = size_t{count} * ReportBlock::LENGTH;
-    if (body.size() < 4 + blocks) {
+    if (body.size() < (4 + blocks)) {
         return std::nullopt;
     }
     return RtcpReceiverReport{.ssrc = quadlet_at(body, 0), .blocks = {.bytes = body.subspan(4, blocks)}};
@@ -56,13 +56,13 @@ auto parse_receiver_report(uint8_t const count, std::span<uint8_t const> const b
         if (type == SDES_END) {
             return true;
         }
-        if (items.size() - at < 2 || items.size() - at - 2 < items[at + 1]) {
+        if (((items.size() - at) < 2) || ((items.size() - at - 2) < items[at + 1])) {
             return false;
         }
         auto const text = statusbar::as_string_view(items.subspan(at + 2, items[at + 1]));
-        if (type == SDES_CNAME && sdes.cname.empty()) {
+        if ((type == SDES_CNAME) && sdes.cname.empty()) {
             sdes.cname = text;
-        } else if (type == SDES_NAME && sdes.name.empty()) {
+        } else if ((type == SDES_NAME) && sdes.name.empty()) {
             sdes.name = text;
         }
         at += 2 + size_t{items[at + 1]};
@@ -96,7 +96,7 @@ auto parse_bye(uint8_t const count, std::span<uint8_t const> const body) noexcep
     RtcpBye bye{.ssrc_bytes = body.first(sources), .reason = {}};
     auto const rest = body.subspan(sources);
     if (!rest.empty()) {
-        if (rest.size() - 1 < rest[0]) {
+        if ((rest.size() - 1) < rest[0]) {
             return std::nullopt;
         }
         bye.reason = statusbar::as_string_view(rest.subspan(1, rest[0]));
@@ -120,9 +120,12 @@ struct RtcpSubpacket
     RtcpHeader header{};
     statusbar::BufferDeserializerBuilder reader{remaining};
     reader.parse(&header);
+    if ((!reader) || (header.version() != RtcpHeader::VERSION)) {
+        return std::nullopt;
+    }
     uint8_t const type = header.packet_type.get();
-    if (!reader || header.version() != RtcpHeader::VERSION || header.size() > remaining.size() ||
-        (first && type != RTCP_SR && type != RTCP_RR)) {
+    bool const misplaced = first && (type != RTCP_SR) && (type != RTCP_RR);  // RFC 3550 Section 6.1
+    if ((header.size() > remaining.size()) || misplaced) {
         return std::nullopt;
     }
     return header;
@@ -137,8 +140,11 @@ struct RtcpSubpacket
     if (!header.padding()) {
         return 0;
     }
+    if ((!last) || first) {
+        return std::nullopt;
+    }
     size_t const pad = packet.back();  // counts itself
-    if (!last || first || pad == 0 || pad > packet.size() - RtcpHeader::LENGTH) {
+    if ((pad == 0) || (pad > (packet.size() - RtcpHeader::LENGTH))) {
         return std::nullopt;
     }
     return pad;
@@ -184,7 +190,7 @@ template <typename T>
         case RTCP_RR:
             return keep_first(parse_receiver_report(count, sub.body), compound.rr);
         case RTCP_SDES:
-            return count == 0 || keep_first(parse_sdes(count, sub.body), compound.sdes);  // an empty SDES is not kept
+            return (count == 0) || keep_first(parse_sdes(count, sub.body), compound.sdes);  // an empty SDES is not kept
         case RTCP_BYE:
             return keep_first(parse_bye(count, sub.body), compound.bye);
         default:
@@ -224,14 +230,14 @@ auto RtcpBye::contains(uint32_t const ssrc) const noexcept -> bool
 
 auto parse_rtcp(std::span<uint8_t const> const datagram) noexcept -> std::optional<RtcpCompound>
 {
-    if (datagram.size() < RtcpHeader::LENGTH || datagram.size() % 4 != 0) {
+    if ((datagram.size() < RtcpHeader::LENGTH) || ((datagram.size() % 4) != 0)) {
         return std::nullopt;
     }
     RtcpCompound compound{};
     size_t offset = 0;
     while (offset < datagram.size()) {
         auto const sub = parse_subpacket(datagram.subspan(offset), compound.packets == 0);
-        if (!sub || !add_subpacket(*sub, compound)) {
+        if ((!sub) || (!add_subpacket(*sub, compound))) {
             return std::nullopt;
         }
         ++compound.packets;
@@ -245,7 +251,7 @@ auto RtcpWriter::reserve(size_t const size) noexcept -> bool
     if (error_) {
         return false;
     }
-    if (size > (size_t{0xFFFF} + 1) * 4) {
+    if (size > ((size_t{0xFFFF} + 1) * 4)) {
         error_ = make_error_code(RtpError::field_too_long);
         return false;
     }
@@ -267,7 +273,7 @@ void RtcpWriter::append_zeros(size_t count) noexcept
 
 void RtcpWriter::refuse_if(bool const condition, RtpError const error) noexcept
 {
-    if (!error_ && condition) {
+    if ((!error_) && condition) {
         error_ = make_error_code(error);
     }
 }
@@ -302,7 +308,7 @@ auto RtcpWriter::sender_report(
     std::span<uint8_t const> const extension) noexcept -> RtcpWriter&
 {
     refuse_if(blocks.size() > RtcpHeader::MAX_COUNT, RtpError::field_too_long);
-    refuse_if(extension.size() % 4 != 0, RtpError::unaligned_block);
+    refuse_if((extension.size() % 4) != 0, RtpError::unaligned_block);
     size_t const size = RtcpHeader::LENGTH + 4 + SenderInfo::LENGTH + (blocks.size() * ReportBlock::LENGTH) + extension.size();
     if (begin_packet(static_cast<uint8_t>(blocks.size()), RTCP_SR, size, ssrc)) {
         writer_.append(info);
@@ -324,7 +330,7 @@ auto RtcpWriter::receiver_report(uint32_t const ssrc, std::span<ReportBlock cons
 
 auto RtcpWriter::sdes(uint32_t const ssrc, std::string_view const cname, std::string_view const name) noexcept -> RtcpWriter&
 {
-    refuse_if(cname.size() > 255 || name.size() > 255, RtpError::field_too_long);
+    refuse_if((cname.size() > 255) || (name.size() > 255), RtpError::field_too_long);
     // The items, then at least one null octet ending the list and padding the chunk.
     size_t const items = 2 + cname.size() + (name.empty() ? 0 : 2 + name.size());
     size_t const chunk = padded_to_word(4 + items + 1);
@@ -342,7 +348,7 @@ auto RtcpWriter::bye(uint32_t const ssrc, std::string_view const reason) noexcep
 {
     refuse_if(reason.size() > 255, RtpError::field_too_long);
     size_t const tail = reason.empty() ? 0 : padded_to_word(1 + reason.size());
-    if (begin_packet(1, RTCP_BYE, RtcpHeader::LENGTH + 4 + tail, ssrc) && !reason.empty()) {
+    if (begin_packet(1, RTCP_BYE, RtcpHeader::LENGTH + 4 + tail, ssrc) && (!reason.empty())) {
         writer_.append(octet_t{static_cast<uint8_t>(reason.size())}).append(statusbar::make_const_span(reason));
         append_zeros(tail - 1 - reason.size());
     }

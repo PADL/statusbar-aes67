@@ -82,7 +82,7 @@ TEST(aes67_udp, two_receivers_share_a_port)
         }
     }
     uint64_t const now = 1000 * FPP;
-    for (int tries = 0; tries < 100 && unicast_receiver.counters().packets < 3; ++tries) {
+    for (int tries = 0; (tries < 100) && (unicast_receiver.counters().packets < 3); ++tries) {
         unicast_receiver.drain(now);
         group_receiver.drain(now);
         std::this_thread::sleep_for(std::chrono::milliseconds{1});
@@ -91,7 +91,7 @@ TEST(aes67_udp, two_receivers_share_a_port)
     group_receiver.drain(now);
     EXPECT_EQ(unicast_receiver.counters().packets, uint64_t{3});
     EXPECT_EQ(unicast_receiver.counters().dropped, uint64_t{0});  // the group's datagrams never reach it
-    if (!multicast || group_receiver.counters().packets == 0) {
+    if ((!multicast) || (group_receiver.counters().packets == 0)) {
         std::println("  skipped (multicast part): no multicast on lo here");
         return;
     }
@@ -125,7 +125,7 @@ TEST(aes67_udp, sender_to_receiver_over_loopback)
     for (int step = 0; step < 10; ++step) {
         sender.tick(now, 0);
         receiver.drain(now);
-        for (int tries = 0; tries < 100 && receiver.counters().packets < static_cast<uint64_t>(step + 1); ++tries) {
+        for (int tries = 0; (tries < 100) && (receiver.counters().packets < static_cast<uint64_t>(step + 1)); ++tries) {
             std::this_thread::sleep_for(std::chrono::milliseconds{1});
             receiver.drain(now);
         }
@@ -152,7 +152,7 @@ TEST(aes67_udp, a_socket_sends_untagged_only)
     Endpoint const destination{.address = own_loopback(), .port = 45006};
     auto const tag = ieee::make_vlan_tag(2, false, 3);
     auto const tagged = (*transport)->open_send({.destination = destination, .vlan = tag});
-    EXPECT_TRUE(!tagged && tagged.error() == std::errc::operation_not_supported);
+    EXPECT_TRUE((!tagged) && (tagged.error() == std::errc::operation_not_supported));
     auto port = (*transport)->open_send({.destination = destination});
     EXPECT_TRUE(port.has_value());
     EXPECT_TRUE((*port)->set_vlan(std::nullopt));
@@ -195,7 +195,7 @@ TEST(aes67_udp, unicast_to_a_closed_port_is_not_refused)
     for (int step = 0; step < 3; ++step, now += FPP) {
         sender.tick(now, 0);
     }
-    for (int tries = 0; tries < 100 && receiver.counters().packets < 3; ++tries) {
+    for (int tries = 0; (tries < 100) && (receiver.counters().packets < 3); ++tries) {
         receiver.drain(now);
         std::this_thread::sleep_for(std::chrono::milliseconds{1});
     }
@@ -223,7 +223,7 @@ TEST(aes67_udp, counts_loss_and_reorder_from_the_wire)
             static_cast<ssize_t>(bytes.size()));
     }
     uint64_t const now = base + (8 * FPP);
-    for (int tries = 0; tries < 100 && receiver.counters().packets < 7; ++tries) {
+    for (int tries = 0; (tries < 100) && (receiver.counters().packets < 7); ++tries) {
         receiver.drain(now);
         std::this_thread::sleep_for(std::chrono::milliseconds{1});
     }
@@ -250,7 +250,7 @@ TEST(aes67_udp, a_truncated_datagram_is_counted_malformed)
             socket->get(), oversized.data(), oversized.size(), 0, reinterpret_cast<sockaddr const*>(&address), sizeof(address)) >
         0);
     std::array<Datagram, 4> out{};
-    for (int tries = 0; tries < 200 && (*transport)->receive_refusals().malformed == 0; ++tries) {
+    for (int tries = 0; (tries < 200) && ((*transport)->receive_refusals().malformed == 0); ++tries) {
         EXPECT_EQ((*port)->receive(out), size_t{0});
         std::this_thread::sleep_for(std::chrono::milliseconds{1});
     }
@@ -280,11 +280,11 @@ TEST(aes67_udp, multicast_over_loopback_when_the_host_allows)
     for (int step = 0; step < 5; ++step, now += FPP) {
         sender.tick(now, 0);
     }
-    for (int tries = 0; tries < 50 && receiver.counters().packets < 5; ++tries) {
+    for (int tries = 0; (tries < 50) && (receiver.counters().packets < 5); ++tries) {
         receiver.drain(now);
         std::this_thread::sleep_for(std::chrono::milliseconds{1});
     }
-    if (sender.counters().dropped != 0 || receiver.counters().packets == 0) {
+    if ((sender.counters().dropped != 0) || (receiver.counters().packets == 0)) {
         std::println("  skipped: the host does not route multicast on lo");
         return;
     }
@@ -298,7 +298,7 @@ namespace {
 void receive_datagrams(ReceivePort& port, size_t const count, std::vector<std::vector<uint8_t>>& out)
 {
     std::array<Datagram, UdpTransport::RECEIVE_BATCH> batch{};
-    for (int tries = 0; tries < 200 && out.size() < count; ++tries) {
+    for (int tries = 0; (tries < 200) && (out.size() < count); ++tries) {
         size_t const n = port.receive(batch);
         for (size_t i = 0; i < n; ++i) {
             out.emplace_back(batch[i].payload.begin(), batch[i].payload.end());
@@ -345,7 +345,7 @@ TEST(aes67_udp, an_rtcp_port_sends_to_and_receives_from_its_group)
     RtcpOptions const options{.destination = {.address = own_group(), .port = 45101}, .ttl = 1, .dscp = 34};
     auto a = (*transport)->open_rtcp(options);
     auto b = (*transport)->open_rtcp(options);
-    if (!a || !b) {
+    if ((!a) || (!b)) {
         std::println("  skipped: cannot join a group on lo");
         return;
     }
@@ -404,7 +404,7 @@ TEST(aes67_udp, ports_at_one_unicast_rtcp_endpoint_share_its_datagrams)
     auto output = (*transport)->open_rtcp(here);
     auto peer = (*transport)->open_rtcp({.destination = {.address = x, .port = port}, .local = {.address = y, .port = port}});
     EXPECT_TRUE(input.has_value() && output.has_value() && peer.has_value());
-    if (!input || !output || !peer) {
+    if ((!input) || (!output) || (!peer)) {
         return;
     }
     EXPECT_EQ((*input)->fd(), (*output)->fd());
@@ -470,7 +470,7 @@ TEST(aes67_udp, multicast_receive_sockets_receive_only_their_own_joins)
     auto const group = open_receive_socket(*lo, {.address = own_group(), .port = 45040}, true);
     auto transport = UdpTransport::open("lo");
     auto rtcp = (*transport)->open_rtcp({.destination = {.address = own_group(), .port = 45041}});
-    if (!group || !rtcp) {
+    if ((!group) || (!rtcp)) {
         std::println("  skipped: cannot join a group on lo");
         return;
     }
@@ -624,8 +624,8 @@ TEST(aes67_udp, a_unicast_stream_to_another_host_is_refused)
     EXPECT_TRUE(transport.has_value());
     Receiver receiver{STEREO_L24, {}, **transport};
     auto const refused = receiver.configure(stream_session({.address = IPv4Address{192, 0, 2, 77}, .port = 45020}));
-    EXPECT_TRUE(!refused && refused.error() == Aes67Error::foreign_destination);
-    EXPECT_TRUE(receiver.state() == State::error && receiver.error() == Aes67Error::foreign_destination);
+    EXPECT_TRUE((!refused) && (refused.error() == Aes67Error::foreign_destination));
+    EXPECT_TRUE((receiver.state() == State::error) && (receiver.error() == Aes67Error::foreign_destination));
 }
 
 // A unicast sender's socket leaves by its interface from its address, with the TTL asked and priority 0, so its
@@ -637,7 +637,7 @@ TEST(aes67_udp, a_unicast_send_socket_is_pinned_to_its_interface_at_priority_zer
     if (!info) {
         return;
     }
-    EXPECT_TRUE(info->loopback && is_local(*info, own_loopback()) && !is_local(*info, IPv4Address{10, 0, 0, 9}));
+    EXPECT_TRUE(info->loopback && is_local(*info, own_loopback()) && (!is_local(*info, IPv4Address{10, 0, 0, 9})));
     auto fd = open_send_socket(*info, {.destination = {.address = own_loopback(), .port = 45022}, .ttl = 7});
     EXPECT_TRUE(fd.has_value());
     if (!fd) {
@@ -692,7 +692,7 @@ auto open_sockets() -> std::vector<int>
     std::vector<int> sockets;
     for (int fd = 0; fd < 1024; ++fd) {
         struct stat status{};
-        if (::fstat(fd, &status) == 0 && S_ISSOCK(status.st_mode)) {
+        if ((::fstat(fd, &status) == 0) && S_ISSOCK(status.st_mode)) {
             sockets.push_back(fd);
         }
     }
@@ -708,7 +708,7 @@ auto sender_multicast_loop(UdpTransport::Options const& options) -> int
                           : statusbar::failure(Aes67Error::interface_not_found);
     auto const after = open_sockets();
     auto const added = std::ranges::find_if(after, [&](int const fd) { return !std::ranges::contains(before, fd); });
-    return port && added != after.end() ? multicast_loop_for(*added) : -1;
+    return port && (added != after.end()) ? multicast_loop_for(*added) : -1;
 }
 
 }  // namespace
@@ -726,7 +726,7 @@ TEST(aes67_udp, a_group_sender_does_not_loop_its_sends_back)
     auto quiet = open_send_socket(*info, {.destination = group});
     auto looped = open_send_socket(*info, {.destination = group}, true);
     EXPECT_TRUE(quiet.has_value() && looped.has_value());
-    if (!quiet || !looped) {
+    if ((!quiet) || (!looped)) {
         return;
     }
     EXPECT_EQ(multicast_loop_for(quiet->get()), 0);
@@ -751,7 +751,7 @@ TEST(aes67_udp, a_group_s_datagrams_leave_from_its_port)
     auto port = (*transport)->open_receive(group);
     auto info = find_interface("lo");
     auto fd = info ? open_send_socket(*info, {.destination = group}) : statusbar::failure(Aes67Error::interface_not_found);
-    if (!port || !fd) {
+    if ((!port) || (!fd)) {
         std::println("  skipped: cannot join a group on lo");
         return;
     }
@@ -760,7 +760,7 @@ TEST(aes67_udp, a_group_s_datagrams_leave_from_its_port)
     EXPECT_EQ(::sendto(fd->get(), payload.data(), payload.size(), 0, net::sockaddr_cast(to), sizeof(to)), 4);
     std::array<Datagram, UdpTransport::RECEIVE_BATCH> batch{};
     size_t n = 0;
-    for (int tries = 0; tries < 200 && n == 0; ++tries) {
+    for (int tries = 0; (tries < 200) && (n == 0); ++tries) {
         n = (*port)->receive(batch);
         std::this_thread::sleep_for(std::chrono::milliseconds{n == 0 ? 1 : 0});
     }
@@ -812,13 +812,13 @@ TEST(aes67_udp, a_group_s_sockets_send_from_the_interface_address)
     auto transport = UdpTransport::open("lo");
     auto info = find_interface("lo");
     EXPECT_TRUE(transport.has_value() && info.has_value());
-    if (!transport || !info) {
+    if ((!transport) || (!info)) {
         return;
     }
     EXPECT_TRUE((*transport)->local_address() == info->address);
     auto rtp = open_send_socket(*info, {.destination = {.address = own_group(), .port = 45026}});
     EXPECT_TRUE(rtp.has_value());
-    EXPECT_TRUE(rtp && multicast_source_for(rtp->get()) == info->address);
+    EXPECT_TRUE(rtp && (multicast_source_for(rtp->get()) == info->address));
     auto rtcp = open_rtcp_socket(*info, {.destination = {.address = own_group(), .port = 45027}});
     if (!rtcp) {
         std::println("  skipped the RTCP port: cannot join a group on lo");

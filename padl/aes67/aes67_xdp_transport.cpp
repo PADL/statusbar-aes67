@@ -141,7 +141,7 @@ class XdpRtcpPort final : public RtcpPort
 
 auto XdpTransport::RtcpPipe::offer(Datagram const& datagram) noexcept -> bool
 {  // NOLINT(statusbar-block-statements): the datagram copied into a frame, field by field
-    if (datagram.payload.size() > MAX_DATAGRAM || !queue_.can_publish()) {
+    if ((datagram.payload.size() > MAX_DATAGRAM) || (!queue_.can_publish())) {
         dropped_.store(dropped_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
         return false;
     }
@@ -181,7 +181,7 @@ auto XdpTransport::render_frame(
         return std::nullopt;
     }
     auto const offset = rtp::serialize_rtp_frame_headers(addressing, header, payload_length, slot->buffer);
-    if (!offset || !render(slot->buffer.subspan(*offset, payload_length))) {
+    if ((!offset) || (!render(slot->buffer.subspan(*offset, payload_length)))) {
         (void)pool.put(*slot);  // back to the pool unused
         return std::nullopt;
     }
@@ -348,7 +348,7 @@ auto XdpTransport::open_steered(Options const& options) -> statusbar::Status
 
 auto XdpTransport::rss_verdict(statusbar::Status const& steered) noexcept -> statusbar::Status
 {
-    if (steered || steered.error() == std::errc::operation_not_supported) {
+    if (steered || (steered.error() == std::errc::operation_not_supported)) {
         return statusbar::success();
     }
     return statusbar::failure(Aes67Error::rss_not_steered);
@@ -397,10 +397,10 @@ auto XdpTransport::check_receive(Endpoint const& destination) const noexcept -> 
     }
     bool const new_group =
         std::ranges::find(groups_, destination.address, &std::pair<statusbar::ip::IPv4Address, size_t>::first) == groups_.end();
-    if (new_group && groups_.size() == MAX_GROUPS) {
+    if (new_group && (groups_.size() == MAX_GROUPS)) {
         return statusbar::failure(statusbar::net::XdpError::too_many_filter_rules);
     }
-    if (live_ports_ == MAX_PORTS || !added_.can_publish()) {
+    if ((live_ports_ == MAX_PORTS) || (!added_.can_publish())) {
         return statusbar::failure(std::errc::resource_unavailable_try_again);
     }
     return statusbar::success();
@@ -436,7 +436,7 @@ void XdpTransport::port_closed(PortState* const state) noexcept
 void XdpTransport::release_group(statusbar::ip::IPv4Address const& group) noexcept
 {
     auto const it = std::ranges::find(groups_, group, &std::pair<statusbar::ip::IPv4Address, size_t>::first);
-    if (it != groups_.end() && --it->second == 0) {
+    if ((it != groups_.end()) && (--it->second == 0)) {
         groups_.erase(it);  // no allocation
     }
 }
@@ -457,7 +457,7 @@ auto XdpTransport::open_rtcp(RtcpOptions const& options) -> statusbar::StatusVal
     if (!options.destination.address.is_multicast()) {
         return statusbar::failure(Aes67Error::unsupported_destination);
     }
-    if (live_rtcp_ == MAX_RTCP_PORTS || !rtcp_added_.can_publish()) {
+    if ((live_rtcp_ == MAX_RTCP_PORTS) || (!rtcp_added_.can_publish())) {
         return statusbar::failure(std::errc::resource_unavailable_try_again);
     }
     auto socket = open_rtcp_socket(interface_, options);
@@ -565,7 +565,7 @@ auto compile_group_rules(
     bool all = true;
     for (size_t i = 0; i < ports.size(); ++i) {
         ports[i]->rule_error = rule_group(ports.first(i), *ports[i], rules, count);
-        all = all && !ports[i]->rule_error;
+        all = all && (!ports[i]->rule_error);
     }
     return {count, all};
 }
@@ -578,8 +578,8 @@ auto XdpTransport::compile_rules(
     std::span<statusbar::net::CompiledRule<32>> const rules) noexcept -> std::pair<size_t, std::error_code>
 {
     // The tagged rule's slot is kept, so a port still to be retired cannot push it out.
-    auto [count, all] = compile_group_rules(ports, rules.first(rules.size() - (vid && !rules.empty() ? 1 : 0)));
-    if (vid && count < rules.size()) {
+    auto [count, all] = compile_group_rules(ports, rules.first(rules.size() - (vid && (!rules.empty()) ? 1 : 0)));
+    if (vid && (count < rules.size())) {
         rules[count++] = tagged_groups_rule(*vid);  // last: a VID change touches only the tail
     }
     return {count, all ? std::error_code{} : make_error_code(statusbar::net::XdpError::too_many_filter_rules)};
@@ -607,7 +607,7 @@ void XdpTransport::refill_tx_pool() noexcept
 void XdpTransport::begin_tick() noexcept
 {
     release_held();
-    if (update_ports() || receive_vid() != installed_vid_) {
+    if (update_ports() || (receive_vid() != installed_vid_)) {
         install_rules();
     }
     update_rtcp_pipes();
@@ -654,7 +654,7 @@ void XdpTransport::start_cycle() noexcept
     // Reap TX completions, hold back the senders' frames, then offer the kernel the rest. The launch
     // clock is read once here for the tick's commits, the NIC's PHC only when it gives no reading.
     tick_phc_ns_ = context_.tx_launch_time() ? statusbar::net::phc_now_ns(phc_clock_) : 0;
-    bool const nic_phc = tick_phc_ns_ == 0 && phc_clock_ && launch_clock_.reads_nic_phc();  // only where it is used
+    bool const nic_phc = (tick_phc_ns_ == 0) && phc_clock_ && launch_clock_.reads_nic_phc();  // only where it is used
     tick_nic_phc_ns_ = context_.tx_launch_time() && nic_phc ? statusbar::net::phc_now_ns(nic_phc_clock_) : 0;
     (void)context_.tx_complete();  // refused only before the socket is open
     refill_tx_pool();
@@ -669,7 +669,7 @@ void XdpTransport::receive_frames() noexcept
     statusbar::net::RxTimePoint const now = statusbar::net::rx_clock_now();  // the pass's one read of the RX clock
     while (held_count_ < RECEIVE_BATCH) {
         auto slot = context_.rx_start(now);
-        if (!slot || !*slot) {
+        if ((!slot) || (!*slot)) {
             break;
         }
         auto const& rx = **slot;
@@ -697,7 +697,7 @@ auto outcome(
     bool const matched, bool const kept, std::span<uint8_t const> const payload, bool const rtp, RefusalCounter& refusals) noexcept
     -> Offered
 {
-    if (!matched || kept) {
+    if ((!matched) || kept) {
         return matched ? Offered::kept : Offered::unmatched;
     }
     if (!is_multiplexed_rtcp(payload)) {
@@ -713,11 +713,11 @@ auto offer_to_ports(
     Datagram const& datagram,
     RefusalCounter& refusals) noexcept -> Offered
 {
-    bool const rtp = !is_multiplexed_rtcp(datagram.payload) && rtp::parse_rtp(datagram.payload).has_value();
+    bool const rtp = (!is_multiplexed_rtcp(datagram.payload)) && rtp::parse_rtp(datagram.payload).has_value();
     bool matched = false;
     bool kept = false;
     for (auto* const port : ports) {
-        if (port->destination == destination && !port->closed.load(std::memory_order_relaxed)) {
+        if ((port->destination == destination) && (!port->closed.load(std::memory_order_relaxed))) {
             matched = true;
             kept = (rtp && port->offer(datagram)) || kept;
         }
@@ -731,7 +731,7 @@ auto offer_to_rtcp(
 {
     bool matched = false;
     for (auto* const pipe : pipes) {
-        if (pipe->destination() == destination && !pipe->closed.load(std::memory_order_relaxed)) {
+        if ((pipe->destination() == destination) && (!pipe->closed.load(std::memory_order_relaxed))) {
             (void)pipe->offer(datagram);  // copied: the frame need not be held
             matched = true;
         }
@@ -764,7 +764,7 @@ auto XdpTransport::dispatch_frame(
     }
     auto const [destination, datagram] = addressed(*udp);
     auto const offered = offer_to_ports(ports, destination, datagram, refusals);
-    if (!offer_to_rtcp(pipes, destination, datagram) && offered == Offered::unmatched) {
+    if ((!offer_to_rtcp(pipes, destination, datagram)) && (offered == Offered::unmatched)) {
         refusals.count(Refusal::unmatched);
     }
     return offered == Offered::kept;

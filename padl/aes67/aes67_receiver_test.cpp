@@ -151,13 +151,13 @@ TEST(aes67_receiver, a_port_error_holds_the_receiver_in_error_until_it_clears)
     EXPECT_TRUE(receiver.configure(stream_session(group)).has_value());
     transport.queue.push_back({group, rtp_packet(1, 952, 0x1234, 97)});
     receiver.drain(952);
-    EXPECT_TRUE(receiver.state() == State::running && receiver.ssrc().has_value());
+    EXPECT_TRUE((receiver.state() == State::running) && receiver.ssrc().has_value());
     transport.port_error = make_error_code(std::errc::no_buffer_space);
     receiver.drain(1000);
-    EXPECT_TRUE(receiver.state() == State::error && receiver.error() == std::errc::no_buffer_space);
+    EXPECT_TRUE((receiver.state() == State::error) && (receiver.error() == std::errc::no_buffer_space));
     transport.port_error.clear();
     receiver.drain(1048);
-    EXPECT_TRUE(receiver.state() == State::ready && !receiver.error() && !receiver.ssrc().has_value());
+    EXPECT_TRUE((receiver.state() == State::ready) && (!receiver.error()) && (!receiver.ssrc().has_value()));
     transport.queue.push_back({group, rtp_packet(1, 1096, 0x1234, 97)});
     receiver.drain(1096);
     EXPECT_TRUE(receiver.state() == State::running);
@@ -219,7 +219,7 @@ TEST(aes67_receiver, accepts_the_offered_format_in_its_own_encoding)
     send(96, 8);
     receiver.drain(index + FPP);
     EXPECT_EQ(sink.blocks.size(), size_t{1});
-    EXPECT_TRUE(sink.blocks.size() == 1 && sink.blocks[0].frames == FPP && sink.blocks[0].bytes.size() == size_t{FPP} * 8);
+    EXPECT_TRUE((sink.blocks.size() == 1) && (sink.blocks[0].frames == FPP) && (sink.blocks[0].bytes.size() == (size_t{FPP} * 8)));
 }
 
 TEST(aes67_receiver, pushes_frames_by_index_and_counts_loss_reorder_and_strays)
@@ -494,7 +494,7 @@ TEST(aes67_receiver, two_interleaved_sequences_of_one_source_count_no_loss_that_
         for (int k = 0; k < 5; ++k) {
             send(2900);
         }
-        EXPECT_TRUE(receiver.counters().lost <= uint64_t{2900} * FPP);
+        EXPECT_TRUE(receiver.counters().lost <= (uint64_t{2900} * FPP));
         for (int k = 0; k < 5; ++k) {
             send(0);
         }
@@ -616,12 +616,12 @@ TEST(aes67_receiver, a_discard_keeps_a_sender_clocked_stream_s_source_and_offset
         queue(seq);
     }
     receiver.drain(base + (uint64_t{505} * FPP));
-    EXPECT_TRUE(ssrc.has_value() && receiver.ssrc() == ssrc);
+    EXPECT_TRUE(ssrc.has_value() && (receiver.ssrc() == ssrc));
     EXPECT_TRUE(receiver.offset() == std::optional<uint32_t>{1000});
     EXPECT_EQ(receiver.counters().packets, uint64_t{15});
     EXPECT_EQ(receiver.counters().lost, uint64_t{0});
     EXPECT_EQ(receiver.counters().dropped, uint64_t{0});
-    EXPECT_TRUE(receiver.receive_state().valid && receiver.receive_state().ssrc == ssrc.value_or(0));
+    EXPECT_TRUE(receiver.receive_state().valid && (receiver.receive_state().ssrc == ssrc.value_or(0)));
 }
 
 // A jump of 2900 the sequence then follows for RtpSequence::MAX_MISORDER packets was loss: a later confirmed jump
@@ -644,7 +644,7 @@ TEST(aes67_receiver, a_jump_the_sequence_follows_on_from_stays_lost)
     for (uint16_t s = 0; s < 10; ++s) {
         send(s);
     }
-    for (uint16_t s = 2910; s < 2910 + padl::rtp::RtpSequence::MAX_MISORDER + 1; ++s) {
+    for (uint16_t s = 2910; s < (2910 + padl::rtp::RtpSequence::MAX_MISORDER + 1); ++s) {
         send(s);  // 2900 lost, then the sequence goes on
     }
     send(20'000);
@@ -731,7 +731,7 @@ TEST(aes67_receiver, accepts_late_packets_as_far_back_as_rtp_sequence_does)
     };
     // 0..200 except 136 and 101, then those two: 64 and 99 behind the high-water mark 200.
     for (uint16_t n = 0; n <= 200; ++n) {
-        if (n != 136 && n != 101 && n != 100) {
+        if ((n != 136) && (n != 101) && (n != 100)) {
             send(n);
         }
     }
@@ -787,7 +787,7 @@ TEST(aes67_receiver, polls_a_queuing_port_only_when_a_packet_can_be_due)
     // A lost packet: polled every tick past due until the next one.
     size_t const before = transport.receives;
     uint64_t const due = base + (11 * FPP) - 6;
-    for (uint64_t now = due; now < due + 96; now += 6) {
+    for (uint64_t now = due; now < (due + 96); now += 6) {
         receiver.drain(now);
     }
     EXPECT_EQ(transport.receives - before, size_t{16});
@@ -881,7 +881,7 @@ TEST(aes67_receiver, a_source_specific_group_is_joined_for_its_source)
     EXPECT_TRUE(receiver.configure(session).has_value());
     EXPECT_EQ(transport.joined_source, std::optional{sender});
     auto const rtcp = receiver.rtcp_options(46);  // its RTCP joins for the same source: the report stays INCLUDE
-    EXPECT_TRUE(rtcp && rtcp->source == std::optional{sender});
+    EXPECT_TRUE(rtcp && (rtcp->source == std::optional{sender}));
 }
 
 TEST(aes67_receiver, an_any_source_group_or_an_unfiltered_one_is_joined_for_any_source)
@@ -906,7 +906,7 @@ TEST(aes67_receiver, a_frame_port_hands_on_and_counts_what_the_packet_path_does)
     Endpoint const group{.address = IPv4Address{239, 69, 1, 2}, .port = 5004};
     uint32_t const offset = 0x1000;
     EXPECT_TRUE(paths.configure(stream_session(group, offset)));
-    EXPECT_TRUE(paths.frames.frame_rx != nullptr && paths.packets.frame_rx == nullptr);
+    EXPECT_TRUE((paths.frames.frame_rx != nullptr) && (paths.packets.frame_rx == nullptr));
     uint64_t const base = (1ULL << 32U) + 96;  // the timestamps wrap
     auto at = [&](uint16_t const n) { return base + (uint64_t{n} * FPP); };
     for (uint16_t n : {0, 1, 2, 4, 3, 3, 6}) {  // 3 late, then again; 5 lost
@@ -943,7 +943,7 @@ TEST(aes67_receiver, a_frame_port_follows_the_offset_as_the_packet_path_does)
     session.media[0].media_clock = padl::sdp::MediaClock::sender();
     EXPECT_TRUE(paths.configure(session));
     auto& port = *paths.frames.frame_rx;
-    EXPECT_TRUE(port.plan.sender_clock && !port.plan.offset.has_value());
+    EXPECT_TRUE(port.plan.sender_clock && (!port.plan.offset.has_value()));
     uint64_t const base = 48'000ULL * 5000;
     paths.push(group, rtp_packet(0, static_cast<uint32_t>(base)));
     paths.drain(base);
@@ -996,8 +996,8 @@ TEST(aes67_receiver, a_receive_plan_carries_what_the_sdp_says)
     auto offer = stream_session({.address = sender, .port = 5010});
     offer.origin_address = "10.0.0.5";
     auto const plan = receive_plan(offer, offer.media[0], *offer.connection, STEREO_L24, false, transport);
-    EXPECT_TRUE(plan && plan->destination == (Endpoint{.address = transport.local_address(), .port = 5010}));
-    EXPECT_TRUE(plan && !plan->join_source && plan->source_filter == std::optional{sender});
+    EXPECT_TRUE(plan && (plan->destination == (Endpoint{.address = transport.local_address(), .port = 5010})));
+    EXPECT_TRUE(plan && (!plan->join_source) && (plan->source_filter == std::optional{sender}));
 }
 
 // A receive plan names the grandmaster the stream's ts-refclk does (the media level's over the session's), none when it
@@ -1075,7 +1075,7 @@ TEST(aes67_receiver, the_frame_port_is_the_open_ports_and_holds_its_frames_nowhe
     Receiver frames{STEREO_L24, {}, transport};
     EXPECT_TRUE(frames.frame_port() == nullptr);  // none open yet
     EXPECT_TRUE(frames.configure(stream_session(group)));
-    EXPECT_TRUE(frames.frame_port() != nullptr && frames.frame_port() == transport.frame_rx);
+    EXPECT_TRUE((frames.frame_port() != nullptr) && (frames.frame_port() == transport.frame_rx));
     EXPECT_FALSE(frames.frame_port()->location().has_value());
     frames.clear();
     EXPECT_TRUE(frames.frame_port() == nullptr);
