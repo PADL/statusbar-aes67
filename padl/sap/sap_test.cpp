@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstring>
 #include <format>
 #include <optional>
 #include <span>
@@ -19,6 +20,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <arpa/inet.h>
@@ -48,21 +50,34 @@ auto session(std::string const& name) -> padl::sdp::Session
     return s;
 }
 
-/// A socket bound to 127.0.0.1:port, and what arrives on it.
+/// The port a socket is bound to; 0 for none.
+auto bound_port(int const fd) -> uint16_t
+{
+    sockaddr_in address{};
+    socklen_t length = sizeof(address);
+    if ((fd < 0) || (::getsockname(fd, net::sockaddr_cast(address), &length) != 0)) {
+        return 0;
+    }
+    return ntohs(address.sin_port);
+}
+
+/// A socket bound to 127.0.0.1 on a port the kernel picks, and what arrives on it.
 class Listener
 {
   public:
-    explicit Listener(uint16_t const port)
+    Listener()
     {
         fd_ = net::FileDescriptor{::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)};
         sockaddr_in address{};
         address.sin_family = AF_INET;
-        address.sin_port = htons(port);
         address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         if (fd_.get() >= 0) {
             (void)::bind(fd_.get(), net::sockaddr_cast(address), sizeof(address));
         }
     }
+
+    /// The port it is bound to.
+    [[nodiscard]] auto port() const -> uint16_t { return bound_port(fd_.get()); }
 
     auto next() -> std::optional<std::vector<uint8_t>>
     {
@@ -86,6 +101,31 @@ class Listener
             socklen_t length = sizeof(from);
             if (::recvfrom(fd_.get(), buffer.data(), buffer.size(), MSG_DONTWAIT, net::sockaddr_cast(from), &length) > 0) {
                 return IPv4Address{ntohl(from.sin_addr.s_addr)};
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+        return std::nullopt;
+    }
+
+    /// The IP TTL of the next datagram.
+    auto next_ttl() -> std::optional<int>
+    {
+        int const on = 1;
+        (void)::setsockopt(fd_.get(), IPPROTO_IP, IP_RECVTTL, &on, sizeof(on));
+        for (int tries = 0; tries < 100; ++tries) {
+            std::array<uint8_t, 2048> buffer{};
+            std::array<uint8_t, CMSG_SPACE(sizeof(int))> control{};
+            iovec iov{.iov_base = buffer.data(), .iov_len = buffer.size()};
+            msghdr message{.msg_iov = &iov, .msg_iovlen = 1, .msg_control = control.data(), .msg_controllen = control.size()};
+            if (::recvmsg(fd_.get(), &message, MSG_DONTWAIT) > 0) {
+                for (auto* c = CMSG_FIRSTHDR(&message); c != nullptr; c = CMSG_NXTHDR(&message, c)) {
+                    if ((c->cmsg_level == IPPROTO_IP) && (c->cmsg_type == IP_TTL)) {
+                        int ttl = 0;
+                        std::memcpy(&ttl, CMSG_DATA(c), sizeof(ttl));
+                        return ttl;
+                    }
+                }
+                return std::nullopt;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds{1});
         }
@@ -167,15 +207,15 @@ TEST(sap, the_origin_line_is_the_first_o_line_with_its_line_ending)
 
 TEST(sap, an_announcement_longer_than_max_sap_packet_is_refused)
 {
-    Listener listener{49878};
-    auto announcer = SapAnnouncer::open(0, IPv4Address{127, 0, 0, 1}, IPv4Address{127, 0, 0, 1}, 49878);
+    Listener listener;
+    auto announcer = SapAnnouncer::open(0, IPv4Address{127, 0, 0, 1}, IPv4Address{127, 0, 0, 1}, listener.port());
     EXPECT_TRUE(announcer.has_value());
     if (!announcer) {
         return;
     }
     auto& sap = **announcer;
     auto const refused = sap.announce("long", session(std::string(MAX_SAP_PACKET, 'x')));
-    EXPECT_TRUE(!refused && refused.error() == std::errc::message_size);
+    EXPECT_TRUE((!refused) && (refused.error() == std::errc::message_size));
     EXPECT_EQ(sap.announced(), size_t{0});
     sap.tick(0);
     EXPECT_TRUE(listener.quiet());
@@ -187,7 +227,7 @@ TEST(sap, an_announcement_longer_than_max_sap_packet_is_refused)
     EXPECT_FALSE(sap.announce("out", session(std::string(MAX_SAP_PACKET, 'y'))).has_value());
     sap.tick(SapAnnouncer::INTERVAL_NS);
     auto const again = listener.next();
-    EXPECT_TRUE(first.has_value() && again.has_value() && *first == *again);
+    EXPECT_TRUE(first.has_value() && again.has_value() && (*first == *again));
 }
 
 TEST(sap, only_the_version_and_message_type_are_written_as_given)
@@ -203,8 +243,8 @@ TEST(sap, only_the_version_and_message_type_are_written_as_given)
 
 TEST(sap, announces_on_schedule_and_deletes_on_withdraw)
 {
-    Listener listener{49875};
-    auto announcer = SapAnnouncer::open(0, IPv4Address{127, 0, 0, 1}, IPv4Address{127, 0, 0, 1}, 49875);
+    Listener listener;
+    auto announcer = SapAnnouncer::open(0, IPv4Address{127, 0, 0, 1}, IPv4Address{127, 0, 0, 1}, listener.port());
     EXPECT_TRUE(announcer.has_value());
     auto& sap = **announcer;
     EXPECT_EQ(sap.fd(), -1);
@@ -258,12 +298,40 @@ TEST(sap, announces_on_schedule_and_deletes_on_withdraw)
     EXPECT_FALSE(sap.finished());
 }
 
+// RFC 2974 Section 3: each announcement and deletion goes with its session's TTL, given or by its group's scope; a
+// session without a group with the announcer's.
+TEST(sap, each_session_is_announced_with_its_own_ttl)
+{
+    Listener listener;
+    auto announcer = SapAnnouncer::open(0, IPv4Address{127, 0, 0, 1}, IPv4Address{127, 0, 0, 1}, listener.port(), 64);
+    EXPECT_TRUE(announcer.has_value());
+    auto& sap = **announcer;
+    auto local = session("local");
+    local.connection = padl::sdp::Connection{.address = IPv4Address{224, 0, 0, 107}};
+    auto given = session("given");
+    given.connection->ttl = 16;
+    auto unicast = session("unicast");
+    unicast.connection = padl::sdp::Connection{.address = IPv4Address{10, 0, 0, 9}};
+    int64_t now = 1'000'000'000;
+    for (auto const& [s, ttl] :
+         {std::pair{local, 1}, std::pair{session("routed"), 32}, std::pair{given, 16}, std::pair{unicast, 64}}) {
+        EXPECT_TRUE(sap.announce("out", s).has_value());
+        sap.tick(++now);
+        EXPECT_TRUE(listener.next_ttl() == std::optional<int>{ttl});
+    }
+    EXPECT_TRUE(sap.announce("out", local).has_value());
+    sap.tick(++now);
+    EXPECT_TRUE(listener.next_ttl() == std::optional<int>{1});
+    EXPECT_TRUE(sap.withdraw("out").has_value());
+    EXPECT_TRUE(listener.next_ttl() == std::optional<int>{1});  // its deletion too
+}
+
 TEST(sap, withdraw_all_sends_every_deletion_at_once)
 {
     // As a daemon shutting down: every announced session's deletion goes out
     // before withdraw_all() returns, with no tick after it.
-    Listener listener{49876};
-    auto announcer = SapAnnouncer::open(0, IPv4Address{127, 0, 0, 1}, IPv4Address{127, 0, 0, 1}, 49876);
+    Listener listener;
+    auto announcer = SapAnnouncer::open(0, IPv4Address{127, 0, 0, 1}, IPv4Address{127, 0, 0, 1}, listener.port());
     EXPECT_TRUE(announcer.has_value());
     auto& sap = **announcer;
     EXPECT_TRUE(sap.announce("aes67-out-0", session("A")).has_value());
@@ -304,15 +372,6 @@ auto dante_session(std::string const& name, uint64_t const version, std::string 
     return s;
 }
 
-/// The port a socket is bound to.
-auto port_for(int const fd) -> uint16_t
-{
-    sockaddr_in address{};
-    socklen_t length = sizeof(address);
-    (void)::getsockname(fd, reinterpret_cast<sockaddr*>(&address), &length);
-    return ntohs(address.sin_port);
-}
-
 /// `packet` fed to `directory` as its origin field's host sends it.
 auto from_origin(SapDirectory& directory, std::span<uint8_t const> const packet, int64_t const now_ns)
     -> std::optional<SapDirectory::Event>
@@ -333,17 +392,17 @@ TEST(sap_directory, announce_refresh_newer_version_delete)
 {
     SapDirectory directory;
     auto const first = from_origin(directory, announcement(dante_session("AVIOUSBC-1 : 1", 1)), 0);
-    EXPECT_TRUE(first.has_value() && first->kind == SapDirectory::Kind::announced);
-    EXPECT_TRUE(first && first->entry.session.name == "AVIOUSBC-1 : 1");
-    EXPECT_TRUE(first && first->entry.sap_origin == (IPv4Address{10, 10, 32, 236}));
+    EXPECT_TRUE(first.has_value() && (first->kind == SapDirectory::Kind::announced));
+    EXPECT_TRUE(first && (first->entry.session.name == "AVIOUSBC-1 : 1"));
+    EXPECT_TRUE(first && (first->entry.sap_origin == (IPv4Address{10, 10, 32, 236})));
     EXPECT_EQ(directory.entries().size(), size_t{1});
 
     // the same again only refreshes
     EXPECT_FALSE(from_origin(directory, announcement(dante_session("AVIOUSBC-1 : 1", 1)), 1).has_value());
     // a new version is announced again, the same session (key) kept
     auto const newer = from_origin(directory, announcement(dante_session("AVIOUSBC-1 : 1", 2), IPv4Address{10, 10, 32, 236}, 8), 2);
-    EXPECT_TRUE(newer.has_value() && newer->kind == SapDirectory::Kind::announced);
-    EXPECT_TRUE(newer && newer->entry.session.session_version == 2);
+    EXPECT_TRUE(newer.has_value() && (newer->kind == SapDirectory::Kind::announced));
+    EXPECT_TRUE(newer && (newer->entry.session.session_version == 2));
     EXPECT_EQ(directory.entries().size(), size_t{1});
 
     // another device's session of the same name is another session
@@ -353,9 +412,9 @@ TEST(sap_directory, announce_refresh_newer_version_delete)
     // a deletion carrying only the o= line (as SapAnnouncer sends)
     auto const deletion = make_sap_packet(true, 8, IPv4Address{10, 10, 32, 236}, "o=- 1234 2 IN IP4 10.10.32.236\r\n");
     auto const deleted = from_origin(directory, deletion, 4);
-    EXPECT_TRUE(deleted.has_value() && deleted->kind == SapDirectory::Kind::deleted);
-    EXPECT_TRUE(deleted && deleted->entry.session.name == "AVIOUSBC-1 : 1");
-    EXPECT_TRUE(deleted && deleted->entry.session.origin_address == "10.10.32.236");
+    EXPECT_TRUE(deleted.has_value() && (deleted->kind == SapDirectory::Kind::deleted));
+    EXPECT_TRUE(deleted && (deleted->entry.session.name == "AVIOUSBC-1 : 1"));
+    EXPECT_TRUE(deleted && (deleted->entry.session.origin_address == "10.10.32.236"));
     EXPECT_EQ(directory.entries().size(), size_t{1});
     EXPECT_FALSE(from_origin(directory, deletion, 5).has_value());  // already gone
 }
@@ -369,9 +428,9 @@ TEST(sap_directory, an_entry_keeps_when_it_was_first_seen)
     (void)from_origin(directory, announcement(dante_session("A", 1, "10.10.32.248"), IPv4Address{10, 10, 32, 248}), 40);
     auto const entries = directory.entries();
     EXPECT_EQ(entries.size(), size_t{2});
-    EXPECT_TRUE(entries.size() == 2 && entries[0].session.name == "B" && entries[0].first_seen_ns == 10);
-    EXPECT_TRUE(entries.size() == 2 && entries[0].last_seen_ns == 30);
-    EXPECT_TRUE(entries.size() == 2 && entries[1].first_seen_ns == 40 && entries[1].last_seen_ns == 40);
+    EXPECT_TRUE((entries.size() == 2) && (entries[0].session.name == "B") && (entries[0].first_seen_ns == 10));
+    EXPECT_TRUE((entries.size() == 2) && (entries[0].last_seen_ns == 30));
+    EXPECT_TRUE((entries.size() == 2) && (entries[1].first_seen_ns == 40) && (entries[1].last_seen_ns == 40));
 }
 
 TEST(sap_directory, announced_from_is_its_o_address_or_its_sap_origin)
@@ -404,7 +463,7 @@ TEST(sap_directory, a_stale_or_foreign_deletion_is_ignored)
     std::string const line = "o=- 1234 2 IN IP4 10.10.32.236\r\n";
     bare.insert(bare.end(), line.begin(), line.end());
     auto const deleted = from_origin(directory, bare, 2);
-    EXPECT_TRUE(deleted.has_value() && deleted->kind == SapDirectory::Kind::deleted);
+    EXPECT_TRUE(deleted.has_value() && (deleted->kind == SapDirectory::Kind::deleted));
     EXPECT_TRUE(directory.entries().empty());
 
     // a hash of 0 names nothing
@@ -440,7 +499,7 @@ TEST(sap_directory, deletion_by_origin_and_hash)
     SapDirectory directory;
     (void)from_origin(directory, announcement(dante_session("A", 1), IPv4Address{10, 0, 0, 1}, 0x1234), 0);
     auto const deleted = from_origin(directory, make_sap_packet(true, 0x1234, IPv4Address{10, 0, 0, 1}, ""), 1);
-    EXPECT_TRUE(deleted.has_value() && deleted->kind == SapDirectory::Kind::deleted);
+    EXPECT_TRUE(deleted.has_value() && (deleted->kind == SapDirectory::Kind::deleted));
     EXPECT_TRUE(directory.entries().empty());
 }
 
@@ -448,7 +507,7 @@ TEST(sap_directory, times_out_sessions_not_reannounced)
 {
     int64_t const timeout = 10 * SapAnnouncer::INTERVAL_NS;
     SapDirectory directory{timeout};
-    EXPECT_TRUE(SapDirectory::DEFAULT_TIMEOUT_NS > 2 * (300'000'000'000 + 100'000'000'000));  // RFC 2974's slowest
+    EXPECT_TRUE(SapDirectory::DEFAULT_TIMEOUT_NS > (2 * (300'000'000'000 + 100'000'000'000)));  // RFC 2974's slowest
     (void)from_origin(directory, announcement(dante_session("A", 1)), 0);
     (void)from_origin(directory, announcement(dante_session("B", 1, "10.0.0.2"), IPv4Address{10, 0, 0, 2}), 0);
     (void)from_origin(directory, announcement(dante_session("B", 1, "10.0.0.2"), IPv4Address{10, 0, 0, 2}), timeout / 20);
@@ -473,7 +532,30 @@ TEST(sap_directory, a_restarted_version_counter_is_the_session_now)
     auto changed = dante_session("A", 1);
     changed.information = "rebooted";
     auto const rebooted = from_origin(directory, announcement(changed, IPv4Address{10, 10, 32, 236}, 8), 1);
-    EXPECT_TRUE(rebooted.has_value() && rebooted->entry.session.session_version == 1);
+    EXPECT_TRUE(rebooted.has_value() && (rebooted->entry.session.session_version == 1));
+    EXPECT_EQ(directory.entries().size(), size_t{1});
+}
+
+TEST(sap_directory, a_session_announced_again_after_its_deletion_is_new)
+{
+    // RFC 2974 Section 5: a deletion removes the session; what is announced after it is a new announcement,
+    // under the hash it had, or a sender's restart with a new hash, o= id and version.
+    SapDirectory directory;
+    auto const packet = announcement(dante_session("A", 1));
+    auto const deletion = make_sap_packet(true, 7, IPv4Address{10, 10, 32, 236}, "o=- 1234 1 IN IP4 10.10.32.236\r\n");
+    (void)from_origin(directory, packet, 0);
+    EXPECT_TRUE(from_origin(directory, deletion, 1).has_value());
+    auto const again = from_origin(directory, packet, 2);  // the same SDP under the same hash
+    EXPECT_TRUE(again.has_value() && (again->kind == SapDirectory::Kind::announced) && (!again->evicted));
+    EXPECT_TRUE(again && (again->entry.first_seen_ns == 2) && (again->entry.message_id_hash == 7));
+    EXPECT_TRUE(directory.find("A", "") != nullptr);
+
+    EXPECT_TRUE(from_origin(directory, deletion, 3).has_value());
+    auto restarted = dante_session("A", 1795867297);
+    restarted.session_id = 5678;
+    auto const fresh = from_origin(directory, announcement(restarted, IPv4Address{10, 10, 32, 236}, 0x9a51), 4);
+    EXPECT_TRUE(fresh.has_value() && (fresh->kind == SapDirectory::Kind::announced));
+    EXPECT_TRUE(fresh && (fresh->entry.key.session_id == 5678) && (fresh->entry.first_seen_ns == 4));
     EXPECT_EQ(directory.entries().size(), size_t{1});
 }
 
@@ -522,9 +604,9 @@ TEST(sap_directory, finds_by_name_and_origin)
     // a host name in o= is matched by the SAP origin
     (void)from_origin(directory, announcement(dante_session("Named", 1, "avio.local"), IPv4Address{10, 10, 32, 9}), 0);
     auto const* any = directory.find("AVIOUSBC-1 : 1", "");
-    EXPECT_TRUE(any != nullptr && any->session.origin_address == "10.10.32.248");
+    EXPECT_TRUE((any != nullptr) && (any->session.origin_address == "10.10.32.248"));
     auto const* pinned = directory.find("AVIOUSBC-1 : 1", "10.10.32.236");
-    EXPECT_TRUE(pinned != nullptr && pinned->session.origin_address == "10.10.32.236");
+    EXPECT_TRUE((pinned != nullptr) && (pinned->session.origin_address == "10.10.32.236"));
     EXPECT_TRUE(directory.find("AVIOUSBC-1 : 1", "10.10.32.1") == nullptr);
     EXPECT_TRUE(directory.find("AVIOUSBC-1 : 2", "") == nullptr);
     EXPECT_TRUE(directory.find("Named", "10.10.32.9") != nullptr);
@@ -532,8 +614,8 @@ TEST(sap_directory, finds_by_name_and_origin)
 
     auto const line = read_origin_line("v=0\r\no=jdoe 2890844526 2890842807 IN IP4 10.47.16.5\r\ns=x\r\n");
     EXPECT_TRUE(
-        line.has_value() && line->key.username == "jdoe" && line->key.session_id == 2890844526ULL &&
-        line->key.address == "10.47.16.5" && line->version == 2890842807ULL);
+        line.has_value() && (line->key.username == "jdoe") && (line->key.session_id == 2890844526ULL) &&
+        (line->key.address == "10.47.16.5") && (line->version == 2890842807ULL));
     EXPECT_FALSE(read_origin_line("o=jdoe x 1 IN IP4 10.47.16.5\n").has_value());
     EXPECT_FALSE(read_origin_line("s=nothing\n").has_value());
 }
@@ -633,13 +715,13 @@ TEST(sap_receiver, receives_announcements_and_deletions)
     EXPECT_TRUE(sap.fd() >= 0);
     std::vector<SapDirectory::Event> events;
     sap.set_handler([&events](SapDirectory::Event const& event) { events.push_back(event); });
-    auto announcer = SapAnnouncer::open(0, IPv4Address{127, 0, 0, 1}, IPv4Address{127, 0, 0, 1}, port_for(sap.fd()));
+    auto announcer = SapAnnouncer::open(0, IPv4Address{127, 0, 0, 1}, IPv4Address{127, 0, 0, 1}, bound_port(sap.fd()));
     EXPECT_TRUE(announcer.has_value());
     if (!announcer) {
         return;
     }
     auto const pump = [&](size_t const want) {
-        for (int tries = 0; tries < 200 && events.size() < want; ++tries) {
+        for (int tries = 0; (tries < 200) && (events.size() < want); ++tries) {
             sap.on_ready(0);
             std::this_thread::sleep_for(std::chrono::milliseconds{1});
         }
@@ -648,12 +730,12 @@ TEST(sap_receiver, receives_announcements_and_deletions)
     (*announcer)->tick(0);
     pump(1);
     EXPECT_EQ(events.size(), size_t{1});
-    EXPECT_TRUE(!events.empty() && events.back().kind == SapDirectory::Kind::announced);
+    EXPECT_TRUE((!events.empty()) && (events.back().kind == SapDirectory::Kind::announced));
     EXPECT_TRUE(sap.directory().find("Loop", "127.0.0.1") != nullptr);
     EXPECT_TRUE((*announcer)->withdraw("out").has_value());
     pump(2);
     EXPECT_EQ(events.size(), size_t{2});
-    EXPECT_TRUE(events.size() == 2 && events.back().kind == SapDirectory::Kind::deleted);
+    EXPECT_TRUE((events.size() == 2) && (events.back().kind == SapDirectory::Kind::deleted));
     EXPECT_TRUE(sap.directory().entries().empty());
     EXPECT_FALSE(sap.finished());
 }
@@ -673,7 +755,7 @@ TEST(sap_receiver, a_forged_long_or_malformed_datagram_is_dropped_and_counted)
     net::FileDescriptor const sender{::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)};
     sockaddr_in to{};
     to.sin_family = AF_INET;
-    to.sin_port = htons(port_for(sap.fd()));
+    to.sin_port = htons(bound_port(sap.fd()));
     to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     EXPECT_TRUE(::sendto(sender.get(), packet.data(), packet.size(), 0, net::sockaddr_cast(to), sizeof(to)) > 0);
     // A packet longer than MAX_PACKET from its origin (cut at MAX_PACKET + 1 on reading), and one that is not SAP.
@@ -682,7 +764,7 @@ TEST(sap_receiver, a_forged_long_or_malformed_datagram_is_dropped_and_counted)
     for (auto const datagram : {std::span<uint8_t const>{long_packet}, std::span<uint8_t const>{junk}}) {
         EXPECT_TRUE(::sendto(sender.get(), datagram.data(), datagram.size(), 0, net::sockaddr_cast(to), sizeof(to)) > 0);
     }
-    for (int tries = 0; tries < 200 && sap.dropped() < 3; ++tries) {
+    for (int tries = 0; (tries < 200) && (sap.dropped() < 3); ++tries) {
         sap.on_ready(0);
         std::this_thread::sleep_for(std::chrono::milliseconds{1});
     }
@@ -694,8 +776,8 @@ TEST(sap_receiver, a_forged_long_or_malformed_datagram_is_dropped_and_counted)
 TEST(sap, an_announcer_sends_from_its_origin)
 {
     // Bound to its origin, 127.0.0.2: a host with several addresses sends from the one its packets name.
-    Listener listener{49877};
-    auto announcer = SapAnnouncer::open(0, IPv4Address{127, 0, 0, 2}, IPv4Address{127, 0, 0, 1}, 49877);
+    Listener listener;
+    auto announcer = SapAnnouncer::open(0, IPv4Address{127, 0, 0, 2}, IPv4Address{127, 0, 0, 1}, listener.port());
     EXPECT_TRUE(announcer.has_value());
     if (!announcer) {
         return;
@@ -716,14 +798,14 @@ TEST(sap_receiver, expires_on_tick)
     auto& sap = **receiver;
     std::vector<SapDirectory::Event> events;
     sap.set_handler([&events](SapDirectory::Event const& event) { events.push_back(event); });
-    auto announcer = SapAnnouncer::open(0, IPv4Address{127, 0, 0, 1}, IPv4Address{127, 0, 0, 1}, port_for(sap.fd()));
+    auto announcer = SapAnnouncer::open(0, IPv4Address{127, 0, 0, 1}, IPv4Address{127, 0, 0, 1}, bound_port(sap.fd()));
     EXPECT_TRUE(announcer.has_value());
     if (!announcer) {
         return;
     }
     EXPECT_TRUE((*announcer)->announce("out", session("Short")).has_value());
     (*announcer)->tick(0);
-    for (int tries = 0; tries < 200 && events.empty(); ++tries) {
+    for (int tries = 0; (tries < 200) && events.empty(); ++tries) {
         sap.on_ready(5'000);
         std::this_thread::sleep_for(std::chrono::milliseconds{1});
     }
@@ -732,7 +814,7 @@ TEST(sap_receiver, expires_on_tick)
     EXPECT_EQ(events.size(), size_t{1});
     sap.tick(2'000'000'000);
     EXPECT_EQ(events.size(), size_t{2});
-    EXPECT_TRUE(events.size() == 2 && events.back().kind == SapDirectory::Kind::timed_out);
+    EXPECT_TRUE((events.size() == 2) && (events.back().kind == SapDirectory::Kind::timed_out));
 }
 
 TEST_MAIN(padl_sap, sap_test)

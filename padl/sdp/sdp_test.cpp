@@ -120,7 +120,7 @@ TEST(sdp, media_level_values_override_the_session)
     auto const& m = session->media[0];
     EXPECT_EQ(session->effective_connection(m)->address, (ip::IPv4Address{239, 69, 0, 1}));
     auto const clocks = session->effective_clocks(m);  // both, in order (RFC 7273 Section 4.8)
-    EXPECT_TRUE(clocks.size() == 2 && clocks[0].grandmaster.has_value() && clocks[1].traceable);
+    EXPECT_TRUE((clocks.size() == 2) && clocks[0].grandmaster.has_value() && clocks[1].traceable);
 }
 
 TEST(sdp, parses_a_2022_7_pair_and_skips_other_media)
@@ -151,6 +151,12 @@ TEST(sdp, parses_a_2022_7_pair_and_skips_other_media)
     EXPECT_EQ(session->media[1].connection->address, (ip::IPv4Address{239, 20, 0, 1}));
     // no a=mediaclk anywhere: the stream's timestamps are not known to be PTP-locked
     EXPECT_FALSE(session->effective_media_clock_offset(session->media[1]).has_value());
+    EXPECT_EQ(session->media[0].mid, std::string{"primary"});
+    EXPECT_EQ(session->media[1].mid, std::string{"secondary"});
+    EXPECT_EQ(session->groups.size(), size_t{1});
+    EXPECT_EQ(session->groups[0].semantics, std::string{"DUP"});
+    auto const legs = duplicated_media(*session);
+    EXPECT_TRUE((legs.size() == 2) && (legs[0] == 0) && (legs[1] == 1));
 }
 
 TEST(sdp, refuses_what_a_receiver_cannot_use)
@@ -226,6 +232,25 @@ TEST(sdp, writes_a_sender_description)
                     "a=mediaclk:direct=0\r\n"});
 }
 
+// RFC 5771 Section 4: a group in 224.0.0.0/24 is never forwarded, so given no TTL it is written with 1, any other with 32.
+TEST(sdp, a_group_given_no_ttl_is_written_with_its_scopes)
+{
+    EXPECT_EQ(Connection::default_ttl_for_group(ip::IPv4Address{224, 0, 0, 107}), uint8_t{1});
+    EXPECT_EQ(Connection::default_ttl_for_group(ip::IPv4Address{224, 0, 1, 129}), uint8_t{32});
+    EXPECT_EQ(Connection::default_ttl_for_group(ip::IPv4Address{239, 69, 1, 2}), uint8_t{32});
+    EXPECT_EQ((Connection{.address = ip::IPv4Address{224, 0, 0, 107}, .ttl = 16}.effective_ttl()), uint8_t{16});
+
+    Session session;
+    session.origin_address = "10.1.2.3";
+    session.connection = Connection{.address = ip::IPv4Address{224, 0, 0, 107}};
+    session.media.push_back(Media{.port = 5004, .payload_type = 96, .channels = 2});
+    EXPECT_TRUE(to_string(session).find("c=IN IP4 224.0.0.107/1\r\n") != std::string::npos);
+    session.connection->ttl = 16;  // one given wins
+    EXPECT_TRUE(to_string(session).find("c=IN IP4 224.0.0.107/16\r\n") != std::string::npos);
+    session.connection = Connection{.address = ip::IPv4Address{239, 69, 1, 2}};
+    EXPECT_TRUE(to_string(session).find("c=IN IP4 239.69.1.2/32\r\n") != std::string::npos);
+}
+
 TEST(sdp, keeps_the_ptp_clock_among_others)
 {
     std::string text{DANTE};
@@ -234,8 +259,8 @@ TEST(sdp, keeps_the_ptp_clock_among_others)
     auto const session = parse(text);
     EXPECT_TRUE(session.has_value());
     auto const& m = session->media.at(0);
-    EXPECT_TRUE(session->effective_clocks(m).size() == 1 && session->effective_clocks(m).front().grandmaster.has_value());
-    EXPECT_TRUE(m.clocks.other.size() == 1 && m.clocks.other.front() == "localmac=00-1D-C1-0E-10-C4");
+    EXPECT_TRUE((session->effective_clocks(m).size() == 1) && session->effective_clocks(m).front().grandmaster.has_value());
+    EXPECT_TRUE((m.clocks.other.size() == 1) && (m.clocks.other.front() == "localmac=00-1D-C1-0E-10-C4"));
     EXPECT_EQ(session->effective_media_clock_offset(m).value_or(0), uint32_t{1266592257});
 }
 
@@ -322,7 +347,7 @@ TEST(sdp, carries_32_bit_linear_pcm_as_l32)
     auto const written = to_string(*session);
     EXPECT_TRUE(written.find("a=rtpmap:97 L32/48000/2\r\n") != std::string::npos);
     auto const again = parse(written);
-    EXPECT_TRUE(again.has_value() && *again == *session);
+    EXPECT_TRUE(again.has_value() && (*again == *session));
 }
 
 TEST(sdp, keeps_every_offered_linear_pcm_format_in_m_line_order)
@@ -340,8 +365,8 @@ TEST(sdp, keeps_every_offered_linear_pcm_format_in_m_line_order)
         (media.format() == PayloadFormat{.payload_type = 98, .encoding = Encoding::l32, .sample_rate = 48000, .channels = 2}));
     EXPECT_EQ(media.other_formats().size(), size_t{2});
     EXPECT_TRUE(
-        media.other_formats().size() == 2 && media.other_formats()[0].encoding == Encoding::l24 &&
-        media.other_formats()[1].encoding == Encoding::l16);
+        (media.other_formats().size() == 2) && (media.other_formats()[0].encoding == Encoding::l24) &&
+        (media.other_formats()[1].encoding == Encoding::l16));
 
     // written back as offered, and read back the same
     auto const written = to_string(*session);
@@ -349,13 +374,13 @@ TEST(sdp, keeps_every_offered_linear_pcm_format_in_m_line_order)
     EXPECT_TRUE(
         written.find("a=rtpmap:98 L32/48000/2\r\na=rtpmap:97 L24/48000/2\r\na=rtpmap:96 L16/48000/2\r\n") != std::string::npos);
     auto const again = parse(written);
-    EXPECT_TRUE(again.has_value() && *again == *session);
+    EXPECT_TRUE(again.has_value() && (*again == *session));
 
     // a receiver picks the one in its encoding; one not offered changes nothing
     EXPECT_TRUE(media.prefer(Encoding::l16));
     EXPECT_EQ(media.payload_type, uint8_t{96});
     EXPECT_TRUE(media.encoding == Encoding::l16);
-    EXPECT_TRUE(media.other_formats().size() == 2 && media.other_formats()[1].encoding == Encoding::l32);
+    EXPECT_TRUE((media.other_formats().size() == 2) && (media.other_formats()[1].encoding == Encoding::l32));
     EXPECT_FALSE(media.prefer(Encoding::am824));
     EXPECT_TRUE(media.encoding == Encoding::l16);
 }
@@ -486,6 +511,7 @@ TEST(sdp, carries_the_ravenna_clock_domain)
     EXPECT_EQ(session->effective_clock_domain(m), std::optional<uint8_t>{3});
     auto const written = to_string(*session);
     EXPECT_TRUE(written.find("a=mediaclk:direct=1266592257\r\na=clock-domain:PTPv2 3\r\n") != std::string::npos);
+    EXPECT_TRUE(written.find("a=sync-time:1266592257\r\na=framecount:6\r\n") != std::string::npos);
     EXPECT_TRUE(parse(written) == session);
 
     // Session level, read before the first m=, applies to every media.
@@ -591,7 +617,7 @@ TEST(sdp_ts_refclk, every_reference_at_a_level_is_kept_in_order)
     EXPECT_TRUE(session.has_value());
     auto const clocks = session->effective_clocks(session->media.at(0));
     EXPECT_EQ(clocks.size(), size_t{3});
-    EXPECT_TRUE(clocks[1].version == PtpVersion::ieee802_1as && clocks[2].version == PtpVersion::ieee1588_2019);
+    EXPECT_TRUE((clocks[1].version == PtpVersion::ieee802_1as) && (clocks[2].version == PtpVersion::ieee1588_2019));
     auto const written = to_string(*session);
     EXPECT_TRUE(written.find("a=ts-refclk:ptp=IEEE802.1AS-2011:00-1D-C1-FF-FE-0E-10-C4\r\n") != std::string::npos);
     EXPECT_TRUE(written.find("a=ts-refclk:ptp=IEEE1588-2019:00-1D-C1-FF-FE-0E-10-C4:0\r\n") != std::string::npos);
@@ -612,7 +638,7 @@ TEST(sdp_ts_refclk, references_beyond_the_capacity_give_way_to_ones_that_name_a_
     EXPECT_TRUE(session.has_value());
     auto const& clocks = session->media.at(0).clocks.ptp;
     EXPECT_EQ(clocks.size(), ReferenceClocks::MAX);
-    EXPECT_TRUE(clocks[0].grandmaster.has_value() && clocks[1].traceable && clocks[2].version == PtpVersion::other);
+    EXPECT_TRUE(clocks[0].grandmaster.has_value() && clocks[1].traceable && (clocks[2].version == PtpVersion::other));
 }
 
 TEST(sdp_ts_refclk, an_unknown_version_never_fails_the_session_and_is_written_as_read)
@@ -638,8 +664,8 @@ TEST(sdp_ts_refclk, every_reference_round_trips_with_a_media_level_override)
     EXPECT_TRUE(session.has_value());
     auto const again = parse(to_string(*session));
     EXPECT_TRUE(again == session);
-    EXPECT_TRUE(again && again->effective_clocks(again->media.at(0)).size() == 1);  // the media level's unknown one
-    EXPECT_TRUE(again && !again->names_clock(again->media.at(0), session->clocks.ptp.front()));
+    EXPECT_TRUE(again && (again->effective_clocks(again->media.at(0)).size() == 1));  // the media level's unknown one
+    EXPECT_TRUE(again && (!again->names_clock(again->media.at(0), session->clocks.ptp.front())));
 }
 
 TEST(sdp_ts_refclk, a_media_level_reference_overrides_the_sessions)
@@ -707,6 +733,22 @@ TEST(sdp_ts_refclk, the_same_grandmaster_in_the_same_domain_is_the_same_clock)
     EXPECT_FALSE(ours.same_clock(PtpReference{.grandmaster = gm, .domain = 1}));  // AES67-2023 Clause 8.2: another domain
     EXPECT_FALSE(ours.same_clock(PtpReference{.traceable = true}));
     EXPECT_FALSE(ours.same_clock(PtpReference{}));
+}
+
+// RFC 7273 Section 4.8: a lone ts-refclk value (an IPMX Info Block's) reads as a line does; another source names no clock
+TEST(sdp_ts_refclk, a_lone_value_names_its_ptp_clock_or_none)
+{
+    auto const gm = ieee::eui64_from_string("00-1D-C1-FF-FE-10-6C-16");
+    auto const named = ts_refclk_reference("ptp=IEEE1588-2008:00-1D-C1-FF-FE-10-6C-16:3");
+    EXPECT_TRUE(named.same_clock(PtpReference{.grandmaster = gm, .domain = 3}));
+    EXPECT_FALSE(named.same_clock(PtpReference{.grandmaster = gm}));
+    EXPECT_TRUE(ts_refclk_reference("ptp=IEEE1588-2008:traceable").traceable);
+    for (std::string_view const unnamed : {"localmac=00-20-FC-32-2F-40", "ptp=IEEE1588-2008:not-an-eui", "ptp=PTPv9:x"}) {
+        auto const reference = ts_refclk_reference(unnamed);
+        EXPECT_TRUE((reference.version == PtpVersion::other) && (!reference.grandmaster) && (!reference.traceable));
+        EXPECT_FALSE(reference.same_clock(PtpReference{.grandmaster = gm}));
+        EXPECT_EQ(reference.text, std::string{unnamed});
+    }
 }
 
 TEST(sdp_ts_refclk, ieee_802_1as_and_ieee_1588_in_domain_zero_are_one_clock)
@@ -876,7 +918,7 @@ TEST(sdp_ipmx, each_fmtp_line_of_a_payload_type_counts)
     auto const session = parse(with_fmtp("a=fmtp:97 IPMX\r\na=fmtp:97 channel-order=SMPTE2110.(51,ST)\r\n"));
     EXPECT_TRUE(session.has_value());
     EXPECT_TRUE(session && session->media.at(0).ipmx);
-    EXPECT_TRUE(session && session->media.at(0).channel_order == "SMPTE2110.(51,ST)");
+    EXPECT_TRUE(session && (session->media.at(0).channel_order == "SMPTE2110.(51,ST)"));
 }
 
 TEST(sdp_ipmx, another_payload_types_declaration_is_not_the_primarys)
@@ -945,7 +987,7 @@ TEST(sdp, long_text_fields_are_written_whole)
             continue;
         }
         auto const again = parse(to_string(*session));
-        EXPECT_TRUE(again.has_value() && *again == *session);
+        EXPECT_TRUE(again.has_value() && (*again == *session));
         EXPECT_EQ(ts_refclk_text(session->clocks), long_text);
     }
 }
@@ -961,7 +1003,7 @@ TEST(sdp, a_channel_order_of_256_characters_is_written_whole)
     std::string text{DANTE};
     text.replace(text.find("a=ptime"), 0, "a=fmtp:97 channel-order=" + order + "\r\n");
     auto const session = parse(text);
-    bool const one_media = session.has_value() && session->media.size() == 1;
+    bool const one_media = session.has_value() && (session->media.size() == 1);
     EXPECT_TRUE(one_media);
     if (!one_media) {
         return;
@@ -991,7 +1033,7 @@ TEST(sdp_attributes, extension_attributes_are_written_at_session_level_in_order)
     EXPECT_TRUE(first > text.find("t=0 0\r\n"));
     EXPECT_TRUE(text.find("dropped") == std::string::npos);
     auto const again = parse(text);
-    EXPECT_TRUE(again.has_value() && again->attributes.empty() && again->media == session->media);
+    EXPECT_TRUE(again.has_value() && again->attributes.empty() && (again->media == session->media));
 }
 
 // A value is an RFC 8866 byte-string: NUL dropped (a value of NULs alone is the property form); a name with a
@@ -1037,7 +1079,7 @@ TEST(sdp, an_origin_field_is_written_as_read)
 {
     auto const session = parse("v=0\r\no=user\tname:1 7 9 IN IP4 10.0.0.1\r\ns=-\r\nc=IN IP4 239.69.0.1/32\r\nt=0 0\r\n"
                                "m=audio 5004 RTP/AVP 96\r\na=rtpmap:96 L24/48000/2\r\n");
-    EXPECT_TRUE(session.has_value() && session->username == "user\tname:1");
+    EXPECT_TRUE(session.has_value() && (session->username == "user\tname:1"));
     EXPECT_TRUE(session.has_value() && to_string(*session).contains("o=user\tname:1 7 9 IN IP4 10.0.0.1\r\n"));
     Session spaced;
     spaced.username = "two words";
@@ -1049,6 +1091,238 @@ TEST(sdp_attributes, a_session_without_them_is_written_as_before)
     auto const session = parse(DANTE).value_or(Session{});
     EXPECT_TRUE(session.attributes.empty());
     EXPECT_TRUE(to_string(session).find("t=0 0\r\nm=audio") != std::string::npos);
+}
+
+namespace {
+
+/// A sender's description as aes67::Sender writes one: connection at session level, the rest on its media.
+auto sender_session(ip::IPv4Address const& group, ip::IPv4Address const& source, uint64_t const version) -> Session
+{
+    Session session{.session_id = 77, .session_version = version, .origin_address = "10.0.0.9", .name = "Bridge : out 1"};
+    session.connection = Connection{.address = group, .ttl = 32};
+    session.attributes = {{.name = "x-nmos-sender-id", .value = "aee21e39-0000-5000-8000-000000000001"}};
+    session.media.push_back(Media{
+        .port = 5004,
+        .payload_type = 98,
+        .channels = 2,
+        .direction = Direction::recvonly,
+        .clocks = ReferenceClocks::of(PtpReference::naming(*ieee::eui64_from_string("00-1d-c1-ff-fe-10-6c-16"), 0)),
+        .media_clock = MediaClock::direct(0),
+        .source_filter = SourceFilter{.destination = group, .source = source},
+        .clock_domain = 0});
+    return session;
+}
+
+constexpr std::string_view DUPLICATED = "v=0\r\n"
+                                        "o=- 77 1 IN IP4 10.0.0.9\r\n"
+                                        "s=Bridge : out 1\r\n"
+                                        "t=0 0\r\n"
+                                        "a=group:DUP primary secondary\r\n"
+                                        "a=x-nmos-sender-id:aee21e39-0000-5000-8000-000000000001\r\n"
+                                        "m=audio 5004 RTP/AVP 98\r\n"
+                                        "c=IN IP4 239.10.0.1/32\r\n"
+                                        "a=recvonly\r\n"
+                                        "a=rtpmap:98 L24/48000/2\r\n"
+                                        "a=ptime:1\r\n"
+                                        "a=ts-refclk:ptp=IEEE1588-2008:00-1D-C1-FF-FE-10-6C-16:0\r\n"
+                                        "a=mediaclk:direct=0\r\n"
+                                        "a=clock-domain:PTPv2 0\r\n"
+                                        "a=source-filter: incl IN IP4 239.10.0.1 10.0.0.9\r\n"
+                                        "a=sync-time:0\r\n"
+                                        "a=framecount:48\r\n"
+                                        "a=mid:primary\r\n"
+                                        "m=audio 5004 RTP/AVP 98\r\n"
+                                        "c=IN IP4 239.20.0.1/32\r\n"
+                                        "a=recvonly\r\n"
+                                        "a=rtpmap:98 L24/48000/2\r\n"
+                                        "a=ptime:1\r\n"
+                                        "a=ts-refclk:ptp=IEEE1588-2008:00-1D-C1-FF-FE-10-6C-16:0\r\n"
+                                        "a=mediaclk:direct=0\r\n"
+                                        "a=clock-domain:PTPv2 0\r\n"
+                                        "a=source-filter: incl IN IP4 239.20.0.1 10.1.0.9\r\n"
+                                        "a=sync-time:0\r\n"
+                                        "a=framecount:48\r\n"
+                                        "a=mid:secondary\r\n";
+
+}  // namespace
+
+TEST(sdp_duplication, two_legs_are_written_as_one_dup_session)
+{
+    auto const primary = sender_session(ip::IPv4Address{239, 10, 0, 1}, ip::IPv4Address{10, 0, 0, 9}, 1);
+    auto const secondary = sender_session(ip::IPv4Address{239, 20, 0, 1}, ip::IPv4Address{10, 1, 0, 9}, 2);
+    auto const session = duplicated_session(primary, secondary);
+    EXPECT_EQ(to_string(session), std::string{DUPLICATED});
+}
+
+TEST(sdp_duplication, a_dup_session_round_trips)
+{
+    auto const session = parse(DUPLICATED);
+    EXPECT_TRUE(session.has_value());
+    std::string expected{DUPLICATED};  // parse() reads no extension attribute
+    expected.erase(expected.find("a=x-nmos"), expected.find("m=audio") - expected.find("a=x-nmos"));
+    EXPECT_EQ(to_string(*session), expected);
+    auto const legs = duplicated_media(*session);
+    EXPECT_TRUE((legs.size() == 2) && (legs[0] == 0) && (legs[1] == 1));
+    EXPECT_EQ(session->effective_connection(session->media[1])->address, (ip::IPv4Address{239, 20, 0, 1}));
+    EXPECT_FALSE(session->connection.has_value());  // each leg's c= on its own media
+}
+
+// The primary's origin and version, which the caller moves on a change of either leg: monotonic from DUP to one leg and back
+TEST(sdp_duplication, the_version_is_the_primarys_and_one_leg_is_no_group)
+{
+    auto primary = sender_session(ip::IPv4Address{239, 10, 0, 1}, ip::IPv4Address{10, 0, 0, 9}, 10);
+    auto const secondary = sender_session(ip::IPv4Address{239, 20, 0, 1}, ip::IPv4Address{10, 1, 0, 9}, 20);
+    auto const dup = duplicated_session(primary, secondary);
+    EXPECT_EQ(dup.session_version, uint64_t{10});
+    ++primary.session_version;  // the secondary went away
+    auto const single = duplicated_session(primary, Session{});
+    EXPECT_TRUE((single == primary) && single.groups.empty() && duplicated_media(single).empty());
+    ++primary.session_version;  // and came back
+    auto const again = duplicated_session(primary, secondary);
+    EXPECT_TRUE((dup.session_version < single.session_version) && (single.session_version < again.session_version));
+    EXPECT_EQ(duplicated_media(again).size(), size_t{2});
+}
+
+TEST(sdp_duplication, the_legs_follow_the_groups_order_and_skip_media_not_read)
+{
+    constexpr std::string_view text = "v=0\r\n"
+                                      "o=- 7 7 IN IP4 10.0.0.9\r\n"
+                                      "s=Reordered\r\n"
+                                      "t=0 0\r\n"
+                                      "a=group:LS a b\r\n"
+                                      "a=group:dup blue video red\r\n"
+                                      "m=audio 5004 RTP/AVP 98\r\n"
+                                      "c=IN IP4 239.10.0.1/32\r\n"
+                                      "a=rtpmap:98 L16/48000/2\r\n"
+                                      "a=mid:red\r\n"
+                                      "m=video 5006 RTP/AVP 96\r\n"
+                                      "c=IN IP4 239.99.0.1/32\r\n"
+                                      "a=rtpmap:96 raw/90000\r\n"
+                                      "a=mid:video\r\n"
+                                      "m=audio 5004 RTP/AVP 98\r\n"
+                                      "c=IN IP4 239.20.0.1/32\r\n"
+                                      "a=rtpmap:98 L16/48000/2\r\n"
+                                      "a=mid:blue\r\n";
+    auto const session = parse(text);
+    EXPECT_TRUE(session.has_value());
+    EXPECT_EQ(session->groups.size(), size_t{2});
+    auto const legs = duplicated_media(*session);  // semantics read without regard to case
+    EXPECT_TRUE((legs.size() == 2) && (legs[0] == 1) && (legs[1] == 0));
+}
+
+TEST(sdp_duplication, a_session_without_a_dup_group_has_no_legs)
+{
+    auto const session = parse(DANTE);
+    EXPECT_TRUE(duplicated_media(*session).empty());
+    EXPECT_TRUE(session->groups.empty());
+    EXPECT_TRUE(session->media[0].mid.empty());
+}
+
+TEST(sdp_duplication, tags_that_are_not_tokens_and_media_level_groups_are_not_read)
+{
+    std::string text{DUPLICATED};
+    text.replace(text.find("a=mid:secondary"), 15, "a=mid:sec/ondary");
+    text.replace(text.find("a=mid:primary"), 13, "a=mid:primary\r\na=group:DUP x y");
+    auto const session = parse(text);
+    EXPECT_TRUE(session.has_value());
+    EXPECT_TRUE(session->media[1].mid.empty());
+    EXPECT_EQ(session->groups.size(), size_t{1});
+    EXPECT_TRUE(duplicated_media(*session).empty());  // one copy named: no duplication
+}
+
+TEST(sdp_duplication, groups_beyond_the_capacity_are_ignored_and_bad_tags_never_written)
+{
+    std::string text{DUPLICATED};
+    std::string groups;
+    for (size_t i = 0; i < (Session::MAX_GROUPS + 2); ++i) {
+        groups += "a=group:LS primary\r\n";
+    }
+    text.insert(text.find("a=group:DUP"), groups);
+    auto session = parse(text);
+    EXPECT_EQ(session->groups.size(), Session::MAX_GROUPS);
+    EXPECT_TRUE(duplicated_media(*session).empty());  // the DUP group was past the capacity
+    session->groups = {};
+    session->groups.push_back(Group{.semantics = "DUP"});
+    session->groups[0].mids.push_back("pri mary");
+    session->groups[0].mids.push_back("secondary");
+    session->media[0].mid = "pri mary";
+    auto const written = to_string(*session);
+    EXPECT_TRUE(written.find("a=group:DUP secondary\r\n") != std::string::npos);
+    EXPECT_TRUE(written.find("pri mary") == std::string::npos);
+}
+
+TEST(sdp_duplication, a_leg_session_is_one_media_without_the_group)
+{
+    auto const session = parse(DUPLICATED);
+    EXPECT_TRUE(session.has_value() && (session->media.size() == 2));
+    if ((!session) || (session->media.size() != 2)) {
+        return;
+    }
+    auto const leg = leg_session(*session, 1);
+    EXPECT_TRUE(leg.groups.empty() && (leg.media.size() == 1));
+    EXPECT_EQ(leg.media[0], session->media[1]);
+    EXPECT_EQ(leg.session_version, session->session_version);
+    EXPECT_TRUE(duplicated_media(leg).empty());
+}
+
+TEST(sdp_duplication, legs_naming_different_grandmasters_alone_are_unrelated)
+{
+    auto const red = PtpReference::naming(*ieee::eui64_from_string("00-1d-c1-ff-fe-10-6c-16"), 0);
+    auto const blue = PtpReference::naming(*ieee::eui64_from_string("00-1d-c1-ff-fe-20-6c-16"), 0);
+    std::array const reds{red};
+    std::array const blues{blue};
+    std::array const both{blue, red};
+    EXPECT_FALSE(related_clocks(reds, blues));
+    EXPECT_TRUE(related_clocks(reds, both));  // one clock in common
+    EXPECT_TRUE(related_clocks(blues, blues));
+}
+
+TEST(sdp_duplication, a_leg_naming_no_grandmaster_alone_is_left_to_its_network)
+{
+    auto const red = PtpReference::naming(*ieee::eui64_from_string("00-1d-c1-ff-fe-10-6c-16"), 0);
+    auto const blue = PtpReference::naming(ieee::eui64_from_string("00-1d-c1-ff-fe-20-6c-16").value_or(ieee::Eui64{}), 0);
+    std::array const reds{red};
+    std::array const blues{blue};
+    std::array const traceable{PtpReference{.traceable = true}};
+    std::array const mixed{red, PtpReference{.traceable = true}};
+    EXPECT_TRUE(related_clocks(mixed, blues));  // one traceable reference: not grandmasters alone
+    EXPECT_FALSE(related_clocks(reds, blues));
+    EXPECT_TRUE(related_clocks(reds, traceable));
+    EXPECT_TRUE(related_clocks({}, reds));
+}
+
+TEST(sdp_duplication, legs_of_another_format_packet_time_or_media_clock_are_not_one_stream)
+{
+    auto const parsed = parse(DUPLICATED).value_or(Session{});
+    EXPECT_EQ(parsed.media.size(), size_t{2});
+    if (parsed.media.size() != 2) {
+        return;
+    }
+    auto session = parsed;
+    EXPECT_TRUE(same_stream(session, 0, 1));
+    session.media[1].packet_time_us = 125;
+    EXPECT_FALSE(same_stream(session, 0, 1));
+    session = parsed;
+    session.media[1].channels = 8;
+    EXPECT_FALSE(same_stream(session, 0, 1));
+    session = parsed;
+    session.media[1].media_clock = MediaClock::direct(9);
+    EXPECT_FALSE(same_stream(session, 0, 1));
+    session = parsed;
+    session.media[1].channel_order = "SMPTE2110.(ST)";
+    EXPECT_FALSE(same_stream(session, 0, 1));
+}
+
+TEST(sdp_duplication, legs_of_one_frames_per_packet_are_one_stream_however_the_ptime_is_written)
+{
+    auto session = parse(DUPLICATED).value_or(Session{});
+    EXPECT_EQ(session.media.size(), size_t{2});
+    if (session.media.size() != 2) {
+        return;
+    }
+    session.media[0].packet_time_us = 120;  // a=ptime:0.12, as some senders write 125 us
+    session.media[1].packet_time_us = 125;
+    EXPECT_TRUE(same_stream(session, 0, 1));
 }
 
 TEST_MAIN(padl_sdp, sdp_test)

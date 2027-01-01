@@ -5,7 +5,8 @@
 /// interface reaches only that interface's RTP and RTCP ports. Two XdpTransports on one pair: a
 /// tagged stream is received through the tagged group rule, a membership on an up VLAN link
 /// beside; a priority-tagged one is not received. A UdpTransport: an offer is received from its sender
-/// alone. Needs root (or a user and network namespace, but for AF_XDP); skips without it.
+/// alone; a group sender's datagram comes back to its own host only when asked. Needs root (or a
+/// user and network namespace, but for AF_XDP); skips without it.
 
 #include "padl/aes67/aes67_receiver.hpp"
 #include "padl/aes67/aes67_udp_transport.hpp"
@@ -66,7 +67,7 @@ class VethPair
                               far,
                               address)
                               .c_str()) == 0;
-        if (ok_ && !far_address.empty()) {
+        if (ok_ && (!far_address.empty())) {
             ok_ = std::system(std::format("ip addr add {} dev {}", far_address, far).c_str()) == 0;
         }
     }
@@ -113,9 +114,9 @@ auto inject(
     address.sll_protocol = htons(ETH_P_IP);
     address.sll_ifindex = static_cast<int>(::if_nametoindex(interface.c_str()));
     address.sll_halen = ETH_ALEN;
-    return fd.get() >= 0 && length &&
-        ::sendto(fd.get(), frame.data(), *length, 0, reinterpret_cast<sockaddr const*>(&address), sizeof(address)) ==
-        static_cast<ssize_t>(*length);
+    return (fd.get() >= 0) && length &&
+        (::sendto(fd.get(), frame.data(), *length, 0, reinterpret_cast<sockaddr const*>(&address), sizeof(address)) ==
+         static_cast<ssize_t>(*length));
 }
 
 /// The datagrams `port` holds after 20 ms.
@@ -144,7 +145,7 @@ auto sent_and_received(XdpTransport& sending, SendPort& sender, XdpTransport& re
     sending.end_tick();
     std::array<Datagram, 8> batch{};
     size_t total = 0;
-    for (int tick = 0; tick < 50 && total == 0; ++tick) {
+    for (int tick = 0; (tick < 50) && (total == 0); ++tick) {
         std::this_thread::sleep_for(std::chrono::milliseconds{1});
         receiving.begin_tick();
         total += port.receive(batch);
@@ -165,6 +166,36 @@ auto mac_for(std::string const& interface) -> std::optional<ieee::Eui48>
     return mac;
 }
 
+/// A packet socket bound to `interface`, reading every frame on it; invalid when it cannot be opened.
+auto capture_on(std::string const& interface) -> net::FileDescriptor
+{
+    net::FileDescriptor fd{::socket(AF_PACKET, SOCK_RAW | SOCK_NONBLOCK, htons(ETH_P_ALL))};
+    sockaddr_ll address{};
+    address.sll_family = AF_PACKET;
+    address.sll_protocol = htons(ETH_P_ALL);
+    address.sll_ifindex = static_cast<int>(::if_nametoindex(interface.c_str()));
+    bool const bound = (fd.get() >= 0) && (address.sll_ifindex != 0) &&
+        (::bind(fd.get(), reinterpret_cast<sockaddr const*>(&address), sizeof(address)) == 0);
+    return bound ? std::move(fd) : net::FileDescriptor{};
+}
+
+/// The RTP frames to `destination` `capture` holds after 20 ms.
+auto captured(net::FileDescriptor const& capture, Endpoint const& destination) -> size_t
+{
+    std::this_thread::sleep_for(std::chrono::milliseconds{20});
+    std::array<uint8_t, 2048> frame{};
+    size_t total = 0;
+    for (ssize_t n = ::recv(capture.get(), frame.data(), frame.size(), 0); n > 0;
+         n = ::recv(capture.get(), frame.data(), frame.size(), 0)) {
+        auto const parsed = padl::rtp::parse_rtp_frame(std::span<uint8_t const>{frame}.first(static_cast<size_t>(n)));
+        total += parsed && (parsed->addressing.destination_address == destination.address) &&
+                (parsed->addressing.destination_port == destination.port)
+            ? 1
+            : 0;
+    }
+    return total;
+}
+
 }  // namespace
 
 TEST(aes67_veth, a_tagged_stream_is_received_through_the_tagged_group_rule)
@@ -181,7 +212,7 @@ TEST(aes67_veth, a_tagged_stream_is_received_through_the_tagged_group_rule)
     XdpTransportOptions const options{.bind_mode = net::XdpBindMode::copy, .attach_mode = net::XdpAttachMode::generic};
     auto sending = XdpTransport::open("a67xveth0", options);
     auto receiving = XdpTransport::open("a67xveth1", options);
-    if (!sending || !receiving) {
+    if ((!sending) || (!receiving)) {
         std::println("  skipped: AF_XDP unavailable");
         return;
     }
@@ -189,7 +220,7 @@ TEST(aes67_veth, a_tagged_stream_is_received_through_the_tagged_group_rule)
     auto port = (*receiving)->open_receive(stream);
     auto sender = (*sending)->open_send({.destination = stream, .vlan = ieee::make_vlan_tag(2, false, 3)});
     EXPECT_TRUE(port && sender);
-    if (!port || !sender) {
+    if ((!port) || (!sender)) {
         return;
     }
     EXPECT_EQ(sent_and_received(**sending, **sender, **receiving, **port), size_t{0});  // the untagged rule only
@@ -212,11 +243,11 @@ TEST(aes67_veth, a_group_joined_on_an_up_vlan_link_leaves_the_tagged_stream_to_t
     }
     VethPair const pair{"a67yveth0", "a67yveth1", "10.234.0.1/24", "10.234.0.2/24"};
     bool const vlan =
-        pair.ok() && std::system("ip link add link a67yveth1 name a67yveth1.2 type vlan id 2 && ip link set a67yveth1.2 up") == 0;
+        pair.ok() && (std::system("ip link add link a67yveth1 name a67yveth1.2 type vlan id 2 && ip link set a67yveth1.2 up") == 0);
     XdpTransportOptions const options{.bind_mode = net::XdpBindMode::copy, .attach_mode = net::XdpAttachMode::generic};
     auto sending = XdpTransport::open("a67yveth0", options);
     auto receiving = XdpTransport::open("a67yveth1", options);
-    if (!vlan || !sending || !receiving) {
+    if ((!vlan) || (!sending) || (!receiving)) {
         std::println("  skipped: no veth pair with a VLAN link, or AF_XDP unavailable");
         return;
     }
@@ -225,7 +256,7 @@ TEST(aes67_veth, a_group_joined_on_an_up_vlan_link_leaves_the_tagged_stream_to_t
     auto port = (*receiving)->open_receive(stream);
     auto sender = (*sending)->open_send({.destination = stream, .vlan = ieee::make_vlan_tag(2, false, 3)});
     EXPECT_TRUE(membership && port && sender);
-    if (!membership || !port || !sender) {
+    if ((!membership) || (!port) || (!sender)) {
         return;
     }
     (*receiving)->set_receive_vid(2);
@@ -246,7 +277,7 @@ TEST(aes67_veth, a_priority_tagged_stream_is_not_received_over_xdp)
     XdpTransportOptions const options{.bind_mode = net::XdpBindMode::copy, .attach_mode = net::XdpAttachMode::generic};
     auto sending = XdpTransport::open("a67zveth0", options);
     auto receiving = XdpTransport::open("a67zveth1", options);
-    if (!pair.ok() || !sending || !receiving) {
+    if ((!pair.ok()) || (!sending) || (!receiving)) {
         std::println("  skipped: no veth pair, or AF_XDP unavailable");
         return;
     }
@@ -254,7 +285,7 @@ TEST(aes67_veth, a_priority_tagged_stream_is_not_received_over_xdp)
     auto port = (*receiving)->open_receive(stream);
     auto sender = (*sending)->open_send({.destination = stream});
     EXPECT_TRUE(port && sender);
-    if (!port || !sender) {
+    if ((!port) || (!sender)) {
         return;
     }
     EXPECT_EQ(sent_and_received(**sending, **sender, **receiving, **port), size_t{1});
@@ -274,19 +305,19 @@ TEST(aes67_veth, a_group_joined_on_two_interfaces_is_received_only_where_it_arri
     }
     VethPair const first{"a67veth0", "a67veth1", "10.232.0.1/24"};
     VethPair const second{"a67veth2", "a67veth3", "10.232.1.1/24"};
-    if (!first.ok() || !second.ok()) {
+    if ((!first.ok()) || (!second.ok())) {
         std::println("  skipped: cannot create veth pairs");
         return;
     }
     auto first_transport = UdpTransport::open("a67veth0");
     auto second_transport = UdpTransport::open("a67veth2");
     EXPECT_TRUE(first_transport.has_value() && second_transport.has_value());
-    if (!first_transport || !second_transport) {
+    if ((!first_transport) || (!second_transport)) {
         return;
     }
     // Each names its own veth's MAC (ts-refclk:localmac, VSF TR-10-1 Section 10.4).
     auto const first_mac = (*first_transport)->local_mac();
-    EXPECT_TRUE(first_mac.has_value() && first_mac != (*second_transport)->local_mac());
+    EXPECT_TRUE(first_mac.has_value() && (first_mac != (*second_transport)->local_mac()));
     IPv4Address const group{239, 69, 232, 1};
     Endpoint const rtp{.address = group, .port = 45200};
     RtcpOptions const rtcp{.destination = {.address = group, .port = 45201}};
@@ -295,7 +326,7 @@ TEST(aes67_veth, a_group_joined_on_two_interfaces_is_received_only_where_it_arri
     auto first_rtcp = (*first_transport)->open_rtcp(rtcp);
     auto second_rtcp = (*second_transport)->open_rtcp(rtcp);
     EXPECT_TRUE(first_rtp && second_rtp && first_rtcp && second_rtcp);
-    if (!first_rtp || !second_rtp || !first_rtcp || !second_rtcp) {
+    if ((!first_rtp) || (!second_rtp) || (!first_rtcp) || (!second_rtcp)) {
         return;
     }
 
@@ -313,6 +344,45 @@ TEST(aes67_veth, a_group_joined_on_two_interfaces_is_received_only_where_it_arri
     EXPECT_EQ(received(**first_rtcp), size_t{0});
     EXPECT_EQ(received(**second_rtcp), size_t{1});
     EXPECT_EQ((*first_rtcp)->dropped() + (*second_rtcp)->dropped(), uint64_t{0});
+}
+
+// A group sender's datagram leaves by its interface and reaches this host's receiver on that interface only when
+// its transport loops sends back (UdpTransportOptions::multicast_loop).
+TEST(aes67_veth, a_group_sender_reaches_this_host_only_when_looped)
+{
+    if (::geteuid() != 0) {
+        std::println("  skipped: needs root to create veth pairs");
+        return;
+    }
+    VethPair const pair{"a67lveth0", "a67lveth1", "10.239.0.1/24"};
+    auto const capture = pair.ok() ? capture_on("a67lveth1") : net::FileDescriptor{};
+    if (!capture.valid()) {
+        std::println("  skipped: cannot create a veth pair");
+        return;
+    }
+    auto quiet = UdpTransport::open("a67lveth0");
+    auto looped = UdpTransport::open("a67lveth0", {.multicast_loop = true});
+    EXPECT_TRUE(quiet && looped);
+    if ((!quiet) || (!looped)) {
+        return;
+    }
+    Endpoint const rtp{.address = IPv4Address{239, 69, 239, 1}, .port = 45260};
+    auto port = (*quiet)->open_receive(rtp);
+    auto quiet_sender = (*quiet)->open_send({.destination = rtp});
+    auto looped_sender = (*looped)->open_send({.destination = rtp});
+    EXPECT_TRUE(port && quiet_sender && looped_sender);
+    if ((!port) || (!quiet_sender) || (!looped_sender)) {
+        return;
+    }
+    padl::rtp::RtpHeader header{};
+    header.init(97, 1, 2, 3);
+    std::array<uint8_t, 12> const payload{};
+    EXPECT_TRUE(copy_send(**quiet_sender, header, payload) && ((*quiet_sender)->flush() == 0));
+    EXPECT_EQ(captured(capture, rtp), size_t{1});
+    EXPECT_EQ(received(**port), size_t{0});
+    EXPECT_TRUE(copy_send(**looped_sender, header, payload) && ((*looped_sender)->flush() == 0));
+    EXPECT_EQ(captured(capture, rtp), size_t{1});
+    EXPECT_EQ(received(**port), size_t{1});
 }
 
 // Over UdpTransport the kernel reads a priority-tagged frame (VID 0) as untagged (IEEE 802.1Q) and the group's
@@ -356,7 +426,7 @@ TEST(aes67_veth, an_offer_is_received_at_the_interface_from_its_sender_alone)
     VethPair const pair{"a67oveth1", "a67oveth0", "10.238.0.2/24"};
     auto transport = pair.ok() ? UdpTransport::open("a67oveth1") : StatusValue<std::unique_ptr<UdpTransport>>{nullptr};
     auto const mac = mac_for("a67oveth1");
-    if (!transport || !*transport || !mac) {
+    if ((!transport) || (!*transport) || (!mac)) {
         std::println("  skipped: cannot create a veth pair");
         return;
     }

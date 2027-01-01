@@ -7,6 +7,7 @@
 /// a SendPort per sender and an RtcpPort per RTCP session. The control thread opens and destroys
 /// ports, safely while the real-time thread ticks; it brackets each tick with begin_tick() / end_tick().
 
+#include "padl/aes67/aes67_plan.hpp"
 #include "padl/rtp/rtp_frame.hpp"
 #include "padl/rtp/rtp_header.hpp"
 #include "statusbar/ieee/ieee.hpp"
@@ -48,7 +49,7 @@ struct Datagram
 /// of 192 to 223, which RTP payload types never use there (RFC 5761 Section 4).
 [[nodiscard]] constexpr auto is_multiplexed_rtcp(std::span<uint8_t const> const datagram) noexcept -> bool
 {
-    return datagram.size() >= 2 && (datagram[0] >> 6U) == 2 && datagram[1] >= 192 && datagram[1] <= 223;
+    return (datagram.size() >= 2) && ((datagram[0] >> 6U) == 2) && (datagram[1] >= 192) && (datagram[1] <= 223);
 }
 
 /// Why a transport refused a received frame before any receiver saw it.
@@ -97,6 +98,65 @@ class RefusalCounter
     std::array<std::atomic<uint64_t>, 4> counts_{};
 };
 
+//
+// Frame ports
+//
+
+/// Where a frame port's frames are held in its device's memory, so that another frame port of that device can read them
+/// without the host: the device, its buffer there, and the clock whose sample indices address the buffer.
+struct FrameLocation
+{
+    uint64_t device{0};
+    uint32_t buffer{0};
+    uint32_t clock{0};
+
+    auto operator==(FrameLocation const&) const noexcept -> bool = default;
+};
+
+/// `count` of a send port's channels from `first_sink`, read from channels from `first_source` of the frames at
+/// `source`, frame by frame at the same sample indices.
+struct FrameRoute
+{
+    FrameLocation source;
+    uint16_t first_source{0};
+    uint16_t first_sink{0};
+    uint16_t count{0};
+
+    auto operator==(FrameRoute const&) const noexcept -> bool = default;
+};
+
+/// What one FrameReceive::drain() did.
+struct FrameDrain
+{
+    uint32_t packets{0};           ///< packets whose frames it handed on
+    bool accepted{false};          ///< a packet of the learnt source arrived: receive_state() moved on
+    bool offset_forgotten{false};  ///< a sender-clocked plan adopted a new source (Depacketizer::admit()'s no_offset)
+};
+
+/// A receive port that admits and places the stream's packets itself, by the Depacketizer's rules and its ReceivePlan,
+/// and gives frames at sample indices (ReceivePort::frames()). The draining thread calls it; nothing here may block or
+/// make a system call. set_offset() is published to whatever places the packets off the real-time thread.
+class FrameReceive
+{
+  public:
+    virtual ~FrameReceive() = default;
+    /// Hands `handler` (never empty) the frames placed since the last drain, by sample index (`now_index` the media
+    /// clock's index at the current PTP time), and says what it did.
+    [[nodiscard]] virtual auto drain(uint64_t now_index, FrameHandler const& handler) noexcept -> FrameDrain = 0;
+    /// The stream's counters, as Receiver::counters() (Depacketizer::counters()).
+    [[nodiscard]] virtual auto counters() const noexcept -> Counters const& = 0;
+    /// Every counter to zero; the stream goes on.
+    virtual void reset_counters() noexcept = 0;
+    /// The latest report block inputs; valid once a source is learnt.
+    [[nodiscard]] virtual auto receive_state() const noexcept -> ReceiveState = 0;
+    /// Places packets by `offset` (Receiver::set_offset()) from now on, or holds them no_offset (nullopt). It replaces
+    /// the plan's; a change applies once published, after the call returns.
+    virtual void set_offset(std::optional<uint32_t> offset) noexcept = 0;
+    /// Where the frames it places are held for another frame port of its device to read (FrameSend::gather_from()),
+    /// while it places them there; none (the default) when they are not. The thread that configures its receiver.
+    [[nodiscard]] virtual auto location() const -> std::optional<FrameLocation> { return std::nullopt; }
+};
+
 /// Datagrams addressed to one receiver's destination.
 class ReceivePort
 {
@@ -108,6 +168,59 @@ class ReceivePort
     /// Why the stream cannot arrive now (the transport's filter does not accept its group), or none (the default).
     /// The draining thread; it clears when the transport accepts the group again.
     [[nodiscard]] virtual auto error() const noexcept -> std::error_code { return {}; }
+    /// The port as a frame port, which the Receiver drains for frames instead of receive(); nullptr (the default): a
+    /// packet port. Constant for the port's life.
+    [[nodiscard]] virtual auto frames() noexcept -> FrameReceive* { return nullptr; }
+};
+
+/// What a FrameSend has sent of the run it is sending: the run it last accepted, which may lag start().
+struct SendProgress
+{
+    uint32_t ssrc{0};         ///< the run's SendRun::ssrc; 0: none accepted yet
+    uint64_t first_index{0};  ///< the run's SendRun::first_index
+    uint64_t next_index{0};   ///< the first frame of the next packet it sends
+    uint32_t packets{0};      ///< packets sent in the run, mod 2^32
+    uint32_t lost{0};         ///< frames of its packets the port itself found missing and sent as silence, mod 2^32
+};
+
+/// A send port that packetises the stream itself, by a PacketSchedule of its SendPlan and its SendRun, from frames the
+/// Sender writes at sample indices. The ticking thread calls it, so nothing may block or make a system call: start(),
+/// stop() and set_send_offset() only record a change, published off that thread. Destroying the port stops its run.
+class FrameSend
+{
+  public:
+    virtual ~FrameSend() = default;
+    /// How far past the newest due packet a run's first packet is placed, in frames: time for start() to apply.
+    [[nodiscard]] virtual auto start_lead_frames() const noexcept -> uint32_t = 0;
+    /// Sends `run` from its first packet, once that is due, on the plan's grid; the run before it must be stopped.
+    virtual void start(SendRun const& run) noexcept = 0;
+    /// Stops the run after the packet in hand.
+    virtual void stop() noexcept = 0;
+    /// The run goes on with packets due once their last frame is `frames` behind now (Sender::set_send_offset()).
+    virtual void set_send_offset(uint32_t frames) noexcept = 0;
+    /// Where frames [first_index, first_index + n) are written, n <= `frames`: n whole frames, fewer at the end of the
+    /// port's storage (ask again from first_index + n); empty when first_index is not one it can hold now.
+    [[nodiscard]] virtual auto writable(uint64_t first_index, uint32_t frames) noexcept -> std::span<uint8_t> = 0;
+    /// Frames [first_index, first_index + frames) are written: the run may send them. False when refused. A packet
+    /// none of whose frames were committed is one the Sender dropped (writable() had no room; Counters::dropped): the
+    /// run leaves it out, its sequence number spent, as a packet port does with a packet it had no buffer for.
+    [[nodiscard]] virtual auto commit(uint64_t first_index, uint32_t frames) noexcept -> bool = 0;
+    /// What the run it last accepted has sent. It may still describe the run before start() until the change
+    /// applies: SendProgress::ssrc and first_index say which run it is, and the Sender reads it only for its own.
+    [[nodiscard]] virtual auto progress() const noexcept -> SendProgress = 0;
+    /// Why the port cannot send the run and will not try again unasked (it refused or stopped it), or none (the
+    /// default); the Sender reports it as Transport::send_error(). A plain read; it clears once the port sends again.
+    [[nodiscard]] virtual auto error() const noexcept -> std::error_code { return {}; }
+    /// Packetises `routes`' channels from the frames other ports of its device hold (FrameReceive::location()), not
+    /// from the frames written to it; empty: from those again. Idempotent; the thread that configures its sender. On
+    /// failure it packetises the frames written to it. Default: success for empty, operation_not_supported otherwise.
+    [[nodiscard]] virtual auto gather_from(std::span<FrameRoute const> const routes) -> statusbar::Status
+    {
+        if (!routes.empty()) {
+            return statusbar::failure(std::errc::operation_not_supported);
+        }
+        return statusbar::success();
+    }
 };
 
 /// Writes a packet's payload in place, exactly the length asked of send_rendered(), into the TX
@@ -149,6 +262,37 @@ class SendPort
         }
         return statusbar::success();
     }
+    /// The port as a frame port, which the Sender writes frames to instead of sending packets; nullptr (the default): a
+    /// packet port. Constant for the port's life.
+    [[nodiscard]] virtual auto frames() noexcept -> FrameSend* { return nullptr; }
+    /// A packet port's packets carry `routes`' channels from the frames other ports of its device hold
+    /// (FrameReceive::location()), not the payloads rendered for it; empty: those again. Each packet keeps the sequence
+    /// and timing its sender gives it. Idempotent; the thread that configures its sender. On failure it sends what is
+    /// rendered. Default: success for empty, operation_not_supported otherwise.
+    [[nodiscard]] virtual auto gather_from(std::span<FrameRoute const> const routes) -> statusbar::Status
+    {
+        if (!routes.empty()) {
+            return statusbar::failure(std::errc::operation_not_supported);
+        }
+        return statusbar::success();
+    }
+    /// What a packet port has sent from frames gathered elsewhere (gather_from()): the run it is of and the frames it
+    /// found missing (SendProgress::lost); ssrc 0 (the default) when none. The ticking thread; a plain read.
+    [[nodiscard]] virtual auto progress() const noexcept -> SendProgress { return {}; }
+    /// Its sender's packets are now due once their last frame is `frames` behind now, and stay there: told when the
+    /// sender opens the port (the thread that configures it), then on the ticking thread at each tick its packets settle
+    /// at a new one (Sender::set_send_offset_step()), never at a step on the way. Never waits. Default: nothing.
+    virtual void set_send_offset(uint32_t const frames) noexcept { (void)frames; }
+    /// Its sender's packets have left the send offset last told and are stepping toward another, told by
+    /// set_send_offset() once they settle: their departures meanwhile follow neither. The ticking thread, once per
+    /// stepping. Never waits. Default: nothing.
+    virtual void notify_send_offset_stepping() noexcept {}
+    /// Whether the packets it sends now are those rendered for it, not gathered elsewhere (false while it gathers): a
+    /// data plane that stops feeding a routed sender feeds it again while it does. The ticking thread. Default: true.
+    [[nodiscard]] virtual auto sends_rendered() const noexcept -> bool { return true; }
+    /// The send offset its packets leave at when that is not its sender's (a packet port whose packets another device
+    /// gathers at its own); nullopt (the default): its sender's. Any thread; a plain read.
+    [[nodiscard]] virtual auto send_offset_in_force() const noexcept -> std::optional<uint32_t> { return std::nullopt; }
 };
 
 /// Where a sender's packets go and how they are marked.
@@ -221,6 +365,18 @@ class Transport
     }
     /// Send to `options.destination`.
     [[nodiscard]] virtual auto open_send(SendOptions const& options) -> statusbar::StatusValue<std::unique_ptr<SendPort>> = 0;
+    /// Receive the stream `plan` describes. Default: open_receive_from() its join source when the destination is a
+    /// source-specific group (RFC 4607), else open_receive().
+    [[nodiscard]] virtual auto open_receive_stream(ReceivePlan const& plan) -> statusbar::StatusValue<std::unique_ptr<ReceivePort>>
+    {
+        bool const specific = plan.join_source && statusbar::net::is_source_specific_group(plan.destination.address);
+        return specific ? open_receive_from(plan.destination, *plan.join_source) : open_receive(plan.destination);
+    }
+    /// Send the stream `plan` describes. Default: open_send() to its destination with its TTL, DSCP and tag.
+    [[nodiscard]] virtual auto open_send_stream(SendPlan const& plan) -> statusbar::StatusValue<std::unique_ptr<SendPort>>
+    {
+        return open_send({.destination = plan.destination, .ttl = plan.ttl, .dscp = plan.dscp, .vlan = plan.vlan});
+    }
     /// RTCP to and from `options.destination`, joining it if it is a group. Not supported by default.
     [[nodiscard]] virtual auto open_rtcp(RtcpOptions const& options) -> statusbar::StatusValue<std::unique_ptr<RtcpPort>>
     {

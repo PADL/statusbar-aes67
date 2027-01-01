@@ -20,7 +20,7 @@ class PtpMediaClock
     /// True for a rate of the 48 kHz family (a multiple of 24 kHz): whole samples every 125 µs.
     [[nodiscard]] static constexpr auto supports(uint32_t sample_rate_hz) noexcept -> bool
     {
-        return sample_rate_hz != 0 && sample_rate_hz % 24000 == 0;
+        return (sample_rate_hz != 0) && ((sample_rate_hz % 24000) == 0);
     }
 
     /// The clock for a rate supports() (48, 96 or 192 kHz in practice), else
@@ -61,7 +61,7 @@ class PtpMediaClock
     {
         auto const delta = static_cast<int32_t>(timestamp - static_cast<uint32_t>(reference));
         auto const back = static_cast<uint64_t>(-static_cast<int64_t>(delta));
-        return delta < 0 && back > reference ? 0 : reference + static_cast<uint64_t>(static_cast<int64_t>(delta));
+        return (delta < 0) && (back > reference) ? 0 : reference + static_cast<uint64_t>(static_cast<int64_t>(delta));
     }
 
     /// The RTP timestamp of sample n in a stream whose media clock is

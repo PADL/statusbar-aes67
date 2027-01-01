@@ -48,7 +48,7 @@ TEST(mediaclock_ptp_clock, time_of_inverts_index_at)
     for (uint32_t const fs : {48000U, 96000U, 192000U}) {
         auto const clock = PtpMediaClock::make(fs).value();
         uint64_t const base = clock.index_at(NOW_NS);
-        for (uint64_t n = base; n < base + (3 * fs); n += 7) {
+        for (uint64_t n = base; n < (base + (3 * fs)); n += 7) {
             uint64_t const t = clock.time_for(n);
             EXPECT_EQ(clock.index_at(t), n);
             EXPECT_EQ(clock.index_at(t - 1), n - 1);  // time_for is the first ns of sample n

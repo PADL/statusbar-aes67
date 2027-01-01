@@ -124,7 +124,7 @@ class UdpSendPort final : public SendPort
         }
         std::span<uint8_t> const buffer{buffers_[queued_]};
         auto const offset = rtp::serialize_rtp_header(header, payload_length, buffer);
-        if (!offset || !render(buffer.subspan(*offset, payload_length))) {
+        if ((!offset) || (!render(buffer.subspan(*offset, payload_length)))) {
             return false;  // the slot stays free: queued_ is not advanced
         }
         enqueue(*offset + payload_length);
@@ -179,13 +179,14 @@ void set_receive_buffer(int const fd) noexcept
 
 }  // namespace
 
-auto UdpTransport::open(std::string_view const interface) -> statusbar::StatusValue<std::unique_ptr<UdpTransport>>
+auto UdpTransport::open(std::string_view const interface, Options const& options)
+    -> statusbar::StatusValue<std::unique_ptr<UdpTransport>>
 {
     auto info = find_interface(interface);
     if (!info) {
         return statusbar::failure(info.error());
     }
-    return std::make_unique<UdpTransport>(std::move(*info));
+    return std::make_unique<UdpTransport>(std::move(*info), options);
 }
 
 UdpTransport::~UdpTransport()
@@ -207,7 +208,7 @@ auto UdpTransport::open_receive_from(Endpoint const& destination, statusbar::ip:
 auto UdpTransport::open_port(Endpoint const& destination, std::optional<statusbar::ip::IPv4Address> const& source)
     -> statusbar::StatusValue<std::unique_ptr<ReceivePort>>
 {
-    if (!destination.address.is_multicast() && std::ranges::find(unicast_, destination) != unicast_.end()) {
+    if ((!destination.address.is_multicast()) && (std::ranges::find(unicast_, destination) != unicast_.end())) {
         return statusbar::failure(std::errc::address_in_use);  // one unicast receiver per address and port
     }
     // Bound to the destination address itself: a group's socket sees only that group, and a
@@ -245,7 +246,7 @@ auto UdpTransport::open_send(SendOptions const& options) -> statusbar::StatusVal
     if (options.vlan) {
         return statusbar::failure(std::errc::operation_not_supported);  // a socket cannot write the tag
     }
-    auto fd = open_send_socket(interface_, options);
+    auto fd = open_send_socket(interface_, options, options_.multicast_loop);
     if (!fd) {
         return statusbar::failure(fd.error());
     }
@@ -257,7 +258,7 @@ auto UdpTransport::open_send(SendOptions const& options) -> statusbar::StatusVal
 
 auto UdpTransport::open_rtcp(RtcpOptions const& options) -> statusbar::StatusValue<std::unique_ptr<RtcpPort>>
 {
-    return open_rtcp_socket(interface_, options);
+    return rtcp_sockets_.open(interface_, options);
 }
 
 }  // namespace padl::aes67

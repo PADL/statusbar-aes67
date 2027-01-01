@@ -17,8 +17,10 @@
 #include "statusbar/sg14/inplace_function.h"
 #include "statusbar/status/status.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 
 namespace padl::aes67 {
@@ -95,7 +97,7 @@ struct SrpTSpec
 [[nodiscard]] constexpr auto srp_tspec(StreamFormat const& format, SrClass const sr_class = SrClass::a) noexcept -> SrpTSpec
 {
     uint64_t const packet = uint64_t{format.frames_per_packet} * 1'000'000;
-    if (packet == 0 || format.bytes_per_packet() == 0) {
+    if ((packet == 0) || (format.bytes_per_packet() == 0)) {
         return {};
     }
     uint64_t const interval = uint64_t{format.sample_rate} * sr_class_interval_us(sr_class);
@@ -110,7 +112,7 @@ struct SrpTSpec
 [[nodiscard]] constexpr auto multicast_mac_aliases(
     statusbar::ip::IPv4Address const& a, statusbar::ip::IPv4Address const& b) noexcept -> bool
 {
-    return a.is_multicast() && b.is_multicast() && rtp::multicast_mac(a) == rtp::multicast_mac(b);
+    return a.is_multicast() && b.is_multicast() && (rtp::multicast_mac(a) == rtp::multicast_mac(b));
 }
 
 /// The media at `media_index`, its formats reordered to prefer `encoding` (else the primary, which
@@ -132,7 +134,7 @@ struct SrpTSpec
     if (media.encoding != format.encoding) {
         return statusbar::failure(Aes67Error::encoding_mismatch);
     }
-    if (media.channels != format.channels || media.sample_rate != format.sample_rate) {
+    if ((media.channels != format.channels) || (media.sample_rate != format.sample_rate)) {
         return statusbar::failure(Aes67Error::format_mismatch);
     }
     return statusbar::success();
@@ -149,7 +151,7 @@ struct SrpTSpec
 inline void fill_silence(sdp::Encoding const encoding, std::span<uint8_t> const out) noexcept
 {
     uint32_t const word = silence_word(encoding);
-    if (word == 0 || out.size() < sizeof(word)) {
+    if ((word == 0) || (out.size() < sizeof(word))) {
         statusbar::span_zero(out);
         return;
     }
@@ -213,13 +215,28 @@ struct Grandmaster
     auto operator==(Grandmaster const&) const noexcept -> bool = default;
 };
 
+/// The grandmaster one level's ts-refclk `references` name, as Grandmaster::references() writes it: the first that names
+/// one (a level's references are equivalent, RFC 7273 Section 4.8), its domain 0 when omitted, traceable when a
+/// `ptp=<its version>:traceable` stands beside it; nullopt when none names one.
+[[nodiscard]] inline auto named_grandmaster(std::span<sdp::PtpReference const> const references) -> std::optional<Grandmaster>
+{
+    for (auto const& r : references) {
+        if (r.grandmaster && (r.version != sdp::PtpVersion::other)) {
+            bool const traceable = std::ranges::any_of(
+                references, [&r](sdp::PtpReference const& t) { return t.traceable && (t.version == r.version); });
+            return Grandmaster{.identity = *r.grandmaster, .domain = r.domain, .version = r.version, .traceable = traceable};
+        }
+    }
+    return std::nullopt;
+}
+
 enum class State : uint8_t
 {
     idle,     ///< not configured, or (a sender) configured but paused: no source feeds it (Sender::pause())
     ready,    ///< configured, nothing received or sent yet
     running,  ///< packets flowing
-    error,    ///< the transport refused the last configure(), refuses to send (Transport::send_error()) or cannot
-              ///< deliver a receiver's group (ReceivePort::error())
+    error,    ///< the transport refused the last configure(), refuses to send (Transport::send_error(), or a frame
+              ///< port's FrameSend::error()) or cannot deliver a receiver's group (ReceivePort::error())
 };
 
 /// Why a receiver refused a packet.
@@ -274,10 +291,12 @@ struct Counters
 {
     uint64_t packets{0};  ///< packets handed on (receiver) or sent (sender)
     uint64_t frames{0};
-    uint64_t lost{0};     ///< receiver: frames in sequence gaps not yet filled; sender: frames the source lacked, or skipped
-    uint64_t late{0};     ///< receiver: frames that arrived out of order (still handed on)
-    uint64_t dropped{0};  ///< packets refused (receiver) or not sent (sender)
-    DropCounts drops;     ///< receiver: `dropped` by reason
+    uint64_t lost{0};      ///< receiver: frames in sequence gaps not yet filled; sender: frames the source lacked, or skipped,
+                           ///< or a frame port found missing (SendProgress::lost)
+    uint64_t late{0};      ///< receiver: frames that arrived out of order (still handed on)
+    uint64_t dropped{0};   ///< packets refused (receiver) or not sent (sender)
+    uint64_t withheld{0};  ///< sender: packets its provider lacked frames for, not sent (Sender::set_withhold_missing())
+    DropCounts drops;      ///< receiver: `dropped` by reason
 
     auto operator==(Counters const&) const noexcept -> bool = default;
 };

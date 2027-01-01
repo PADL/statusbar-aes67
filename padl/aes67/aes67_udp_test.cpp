@@ -10,6 +10,7 @@
 #include "padl/mediaclock/mediaclock_ptp_clock.hpp"
 #include "padl/mediaclock/mediaclock_timebase.hpp"
 #include "padl/rtp/rtp_header.hpp"
+#include "statusbar/net/net_posix_util.hpp"
 #include "statusbar/test/test.hpp"
 
 #include <unistd.h>
@@ -29,6 +30,7 @@
 #include <net/if.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 
 using namespace statusbar;
 using namespace padl::aes67;
@@ -50,7 +52,7 @@ TEST(aes67_udp, two_receivers_share_a_port)
 {
     auto transport = UdpTransport::open("lo");
     EXPECT_TRUE(transport.has_value());
-    uint16_t const port = 45030;
+    uint16_t const port = free_port_pair();
     Endpoint const unicast{.address = own_loopback(), .port = port};
     Endpoint const group{.address = own_group(), .port = port};
     RecordingSink unicast_sink;
@@ -80,7 +82,7 @@ TEST(aes67_udp, two_receivers_share_a_port)
         }
     }
     uint64_t const now = 1000 * FPP;
-    for (int tries = 0; tries < 100 && unicast_receiver.counters().packets < 3; ++tries) {
+    for (int tries = 0; (tries < 100) && (unicast_receiver.counters().packets < 3); ++tries) {
         unicast_receiver.drain(now);
         group_receiver.drain(now);
         std::this_thread::sleep_for(std::chrono::milliseconds{1});
@@ -89,7 +91,7 @@ TEST(aes67_udp, two_receivers_share_a_port)
     group_receiver.drain(now);
     EXPECT_EQ(unicast_receiver.counters().packets, uint64_t{3});
     EXPECT_EQ(unicast_receiver.counters().dropped, uint64_t{0});  // the group's datagrams never reach it
-    if (!multicast || group_receiver.counters().packets == 0) {
+    if ((!multicast) || (group_receiver.counters().packets == 0)) {
         std::println("  skipped (multicast part): no multicast on lo here");
         return;
     }
@@ -103,7 +105,7 @@ TEST(aes67_udp, sender_to_receiver_over_loopback)
     EXPECT_TRUE(transport.has_value());
     EXPECT_TRUE((*transport)->local_address() == (IPv4Address{127, 0, 0, 1}));
 
-    Endpoint const destination{.address = own_loopback(), .port = 45004};
+    Endpoint const destination{.address = own_loopback(), .port = free_port_pair()};
     PatternSource source{6};
     Sender sender{STEREO_L24, source.provider(), **transport, "Test"};
     sender.set_send_offset(0);  // these tests time packets by their last frame
@@ -123,7 +125,7 @@ TEST(aes67_udp, sender_to_receiver_over_loopback)
     for (int step = 0; step < 10; ++step) {
         sender.tick(now, 0);
         receiver.drain(now);
-        for (int tries = 0; tries < 100 && receiver.counters().packets < static_cast<uint64_t>(step + 1); ++tries) {
+        for (int tries = 0; (tries < 100) && (receiver.counters().packets < static_cast<uint64_t>(step + 1)); ++tries) {
             std::this_thread::sleep_for(std::chrono::milliseconds{1});
             receiver.drain(now);
         }
@@ -150,11 +152,21 @@ TEST(aes67_udp, a_socket_sends_untagged_only)
     Endpoint const destination{.address = own_loopback(), .port = 45006};
     auto const tag = ieee::make_vlan_tag(2, false, 3);
     auto const tagged = (*transport)->open_send({.destination = destination, .vlan = tag});
-    EXPECT_TRUE(!tagged && tagged.error() == std::errc::operation_not_supported);
+    EXPECT_TRUE((!tagged) && (tagged.error() == std::errc::operation_not_supported));
     auto port = (*transport)->open_send({.destination = destination});
     EXPECT_TRUE(port.has_value());
     EXPECT_TRUE((*port)->set_vlan(std::nullopt));
     EXPECT_FALSE((*port)->set_vlan(tag));
+}
+
+// A socket's packets leave at its sender's send offset: it names none of its own
+TEST(aes67_udp, a_socket_sends_at_its_senders_send_offset)
+{
+    auto transport = UdpTransport::open("lo");
+    EXPECT_TRUE(transport.has_value());
+    auto port = (*transport)->open_send({.destination = {.address = own_loopback(), .port = 45007}});
+    EXPECT_TRUE(port.has_value());
+    EXPECT_FALSE((*port)->send_offset_in_force().has_value());
 }
 
 TEST(aes67_udp, unicast_to_a_closed_port_is_not_refused)
@@ -165,7 +177,8 @@ TEST(aes67_udp, unicast_to_a_closed_port_is_not_refused)
     Sender sender{STEREO_L24, source.provider(), **transport, "Test"};
     sender.set_send_offset(0);
     // Nothing listens on this port: each datagram draws an ICMP port-unreachable.
-    EXPECT_TRUE(sender.configure(Destination{.address = own_loopback(), .port = 45010}));
+    uint16_t const port = free_port_pair();
+    EXPECT_TRUE(sender.configure(Destination{.address = own_loopback(), .port = port}));
     uint64_t now = 48'000ULL * 900 + 47;
     for (int step = 0; step < 20; ++step, now += FPP) {
         sender.tick(now, 0);
@@ -177,13 +190,13 @@ TEST(aes67_udp, unicast_to_a_closed_port_is_not_refused)
     // A listener that appears later gets what follows.
     RecordingSink sink;
     Receiver receiver{STEREO_L24, sink.handler(), **transport};
-    auto session = stream_session({.address = own_loopback(), .port = 45010});
+    auto session = stream_session({.address = own_loopback(), .port = port});
     session.media[0].payload_type = 96;
     EXPECT_TRUE(receiver.configure(session));
     for (int step = 0; step < 3; ++step, now += FPP) {
         sender.tick(now, 0);
     }
-    for (int tries = 0; tries < 100 && receiver.counters().packets < 3; ++tries) {
+    for (int tries = 0; (tries < 100) && (receiver.counters().packets < 3); ++tries) {
         receiver.drain(now);
         std::this_thread::sleep_for(std::chrono::milliseconds{1});
     }
@@ -195,7 +208,7 @@ TEST(aes67_udp, counts_loss_and_reorder_from_the_wire)
 {
     auto transport = UdpTransport::open("lo");
     EXPECT_TRUE(transport.has_value());
-    Endpoint const destination{.address = own_loopback(), .port = 45006};
+    Endpoint const destination{.address = own_loopback(), .port = free_port_pair()};
     RecordingSink sink;
     Receiver receiver{STEREO_L24, sink.handler(), **transport};
     EXPECT_TRUE(receiver.configure(stream_session(destination)));
@@ -211,7 +224,7 @@ TEST(aes67_udp, counts_loss_and_reorder_from_the_wire)
             static_cast<ssize_t>(bytes.size()));
     }
     uint64_t const now = base + (8 * FPP);
-    for (int tries = 0; tries < 100 && receiver.counters().packets < 7; ++tries) {
+    for (int tries = 0; (tries < 100) && (receiver.counters().packets < 7); ++tries) {
         receiver.drain(now);
         std::this_thread::sleep_for(std::chrono::milliseconds{1});
     }
@@ -226,7 +239,7 @@ TEST(aes67_udp, a_truncated_datagram_is_counted_malformed)
 {
     auto transport = UdpTransport::open("lo");
     EXPECT_TRUE(transport.has_value());
-    Endpoint const unicast{.address = own_loopback(), .port = 45012};
+    Endpoint const unicast{.address = own_loopback(), .port = free_port_pair()};
     auto port = (*transport)->open_receive(unicast);
     EXPECT_TRUE(port.has_value());
     auto socket = net::make_udp_socket();
@@ -238,7 +251,7 @@ TEST(aes67_udp, a_truncated_datagram_is_counted_malformed)
             socket->get(), oversized.data(), oversized.size(), 0, reinterpret_cast<sockaddr const*>(&address), sizeof(address)) >
         0);
     std::array<Datagram, 4> out{};
-    for (int tries = 0; tries < 200 && (*transport)->receive_refusals().malformed == 0; ++tries) {
+    for (int tries = 0; (tries < 200) && ((*transport)->receive_refusals().malformed == 0); ++tries) {
         EXPECT_EQ((*port)->receive(out), size_t{0});
         std::this_thread::sleep_for(std::chrono::milliseconds{1});
     }
@@ -253,7 +266,7 @@ TEST(aes67_udp, multicast_over_loopback_when_the_host_allows)
 {
     auto transport = UdpTransport::open("lo");
     EXPECT_TRUE(transport.has_value());
-    Endpoint const group{.address = own_group(), .port = 45008};
+    Endpoint const group{.address = own_group(), .port = free_port_pair()};
     RecordingSink sink;
     Receiver receiver{STEREO_L24, sink.handler(), **transport};
     if (!receiver.configure(stream_session(group))) {
@@ -268,11 +281,11 @@ TEST(aes67_udp, multicast_over_loopback_when_the_host_allows)
     for (int step = 0; step < 5; ++step, now += FPP) {
         sender.tick(now, 0);
     }
-    for (int tries = 0; tries < 50 && receiver.counters().packets < 5; ++tries) {
+    for (int tries = 0; (tries < 50) && (receiver.counters().packets < 5); ++tries) {
         receiver.drain(now);
         std::this_thread::sleep_for(std::chrono::milliseconds{1});
     }
-    if (sender.counters().dropped != 0 || receiver.counters().packets == 0) {
+    if ((sender.counters().dropped != 0) || (receiver.counters().packets == 0)) {
         std::println("  skipped: the host does not route multicast on lo");
         return;
     }
@@ -286,7 +299,7 @@ namespace {
 void receive_datagrams(ReceivePort& port, size_t const count, std::vector<std::vector<uint8_t>>& out)
 {
     std::array<Datagram, UdpTransport::RECEIVE_BATCH> batch{};
-    for (int tries = 0; tries < 200 && out.size() < count; ++tries) {
+    for (int tries = 0; (tries < 200) && (out.size() < count); ++tries) {
         size_t const n = port.receive(batch);
         for (size_t i = 0; i < n; ++i) {
             out.emplace_back(batch[i].payload.begin(), batch[i].payload.end());
@@ -330,10 +343,11 @@ TEST(aes67_udp, an_rtcp_port_sends_to_and_receives_from_its_group)
 {
     auto transport = UdpTransport::open("lo");
     EXPECT_TRUE(transport.has_value());
-    RtcpOptions const options{.destination = {.address = own_group(), .port = 45101}, .ttl = 1, .dscp = 34};
+    uint16_t const port = free_port_pair();
+    RtcpOptions const options{.destination = {.address = own_group(), .port = port}, .ttl = 1, .dscp = 34};
     auto a = (*transport)->open_rtcp(options);
     auto b = (*transport)->open_rtcp(options);
-    if (!a || !b) {
+    if ((!a) || (!b)) {
         std::println("  skipped: cannot join a group on lo");
         return;
     }
@@ -351,7 +365,8 @@ TEST(aes67_udp, an_rtcp_port_sends_to_and_receives_from_its_group)
         return;
     }
     EXPECT_EQ(bytes, (std::vector<uint8_t>{packet.begin(), packet.end()}));
-    EXPECT_EQ(source.port, uint16_t{45101});
+    EXPECT_TRUE(source.address == (*transport)->local_address());  // the SDP's origin, not the route's source
+    EXPECT_EQ(source.port, port);
     EXPECT_EQ((*b)->dropped(), uint64_t{0});
 }
 
@@ -361,14 +376,11 @@ TEST(aes67_udp, a_unicast_rtcp_port_reaches_its_peer)
     EXPECT_TRUE(transport.has_value());
     IPv4Address const x = own_loopback();
     IPv4Address const y{127, static_cast<uint8_t>(x.octet(1) + 64), x.octet(2), x.octet(3)};
-    uint16_t const port = 45111;
+    uint16_t const port = free_port_pair();
     auto a = (*transport)->open_rtcp({.destination = {.address = y, .port = port}, .local = {.address = x, .port = port}});
     auto b = (*transport)->open_rtcp({.destination = {.address = x, .port = port}, .local = {.address = y, .port = port}});
     EXPECT_TRUE(a.has_value());
     EXPECT_TRUE(b.has_value());
-    // A unicast address and port is one port's: a second is refused rather than splitting its reports.
-    auto again = (*transport)->open_rtcp({.destination = {.address = y, .port = port}, .local = {.address = x, .port = port}});
-    EXPECT_TRUE(again.error() == std::errc::address_in_use);
     std::array<uint8_t, 8> const packet{0x80, 0xC9, 0x00, 0x01, 0x00, 0x00, 0x00, 0x09};
     EXPECT_TRUE((*a)->send(packet).has_value());
     auto const [to_b, from_a] = receive_rtcp(**b);
@@ -378,6 +390,59 @@ TEST(aes67_udp, a_unicast_rtcp_port_reaches_its_peer)
     auto const [to_a, from_b] = receive_rtcp(**a);
     EXPECT_EQ(to_a.size(), packet.size());
     EXPECT_TRUE(from_b == (Endpoint{.address = y, .port = port}));
+}
+
+// An input from a peer's port and an output to the same port of that peer report at one local endpoint (RFC 3550
+// Section 11): their ports share its socket, and each receives every datagram the peer sends there.
+TEST(aes67_udp, ports_at_one_unicast_rtcp_endpoint_share_its_datagrams)
+{
+    auto transport = UdpTransport::open("lo");
+    EXPECT_TRUE(transport.has_value());
+    IPv4Address const x = own_loopback();
+    IPv4Address const y{127, static_cast<uint8_t>(x.octet(1) + 64), x.octet(2), x.octet(3)};
+    uint16_t const port = free_port_pair();
+    RtcpOptions const here{.destination = {.address = y, .port = port}, .local = {.address = x, .port = port}};
+    auto input = (*transport)->open_rtcp(here);
+    auto output = (*transport)->open_rtcp(here);
+    auto peer = (*transport)->open_rtcp({.destination = {.address = x, .port = port}, .local = {.address = y, .port = port}});
+    EXPECT_TRUE(input.has_value() && output.has_value() && peer.has_value());
+    if ((!input) || (!output) || (!peer)) {
+        return;
+    }
+    EXPECT_EQ((*input)->fd(), (*output)->fd());
+    RtcpOptions remarked = here;
+    remarked.dscp = 46;  // a socket leaves with one marking: another DSCP is refused, as a second bind would be
+    EXPECT_TRUE((*transport)->open_rtcp(remarked).error() == std::errc::address_in_use);
+    std::array<uint8_t, 8> const packet{0x80, 0xC9, 0x00, 0x01, 0x00, 0x00, 0x00, 0x0B};
+    EXPECT_TRUE((*peer)->send(packet).has_value());
+    EXPECT_EQ(receive_rtcp(**input).first.size(), packet.size());
+    EXPECT_EQ(receive_rtcp(**output).first.size(), packet.size());
+    EXPECT_TRUE((*output)->send(packet).has_value());
+    auto const [to_peer, from] = receive_rtcp(**peer);
+    EXPECT_EQ(to_peer.size(), packet.size());
+    EXPECT_TRUE(from == (Endpoint{.address = x, .port = port}));
+    // a burst past one port's queue: a drain stops while a queue is full, so each port receives every datagram
+    constexpr size_t BURST = 20;
+    for (size_t i = 0; i < BURST; ++i) {
+        EXPECT_TRUE((*peer)->send(packet).has_value());
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds{20});
+    std::array<size_t, 2> counted{};
+    std::array<Datagram, 4> batch{};
+    for (int round = 0; round < 20; ++round) {
+        counted[0] += (*input)->receive(batch);
+        counted[1] += (*output)->receive(batch);
+    }
+    EXPECT_EQ(counted[0], BURST);
+    EXPECT_EQ(counted[1], BURST);
+    EXPECT_EQ((*input)->dropped() + (*output)->dropped(), uint64_t{0});
+    // the socket stays for the port left, and closes with the last
+    input->reset();
+    EXPECT_TRUE((*peer)->send(packet).has_value());
+    EXPECT_EQ(receive_rtcp(**output).first.size(), packet.size());
+    output->reset();
+    auto const fresh = open_rtcp_socket(*find_interface("lo"), here);
+    EXPECT_TRUE(fresh.has_value());  // the endpoint is free again: a bind of its own succeeds
 }
 
 // ts-refclk:localmac names the interface's hardware address; loopback's is all zeros, so none (RFC 7273 Section 4.8)
@@ -401,13 +466,14 @@ TEST(aes67_udp, multicast_receive_sockets_receive_only_their_own_joins)
         EXPECT_EQ(::getsockopt(fd, IPPROTO_IP, IP_MULTICAST_ALL, &all, &length), 0);
         return all;
     };
-    auto const unicast = open_receive_socket(*lo, {.address = own_loopback(), .port = 45040}, true);
+    uint16_t const port = free_port_pair();
+    auto const unicast = open_receive_socket(*lo, {.address = own_loopback(), .port = port}, true);
     EXPECT_TRUE(unicast.has_value());
     EXPECT_EQ(multicast_all(unicast->get()), 1);  // the kernel's default: nothing joined to filter by
-    auto const group = open_receive_socket(*lo, {.address = own_group(), .port = 45040}, true);
+    auto const group = open_receive_socket(*lo, {.address = own_group(), .port = port}, true);
     auto transport = UdpTransport::open("lo");
-    auto rtcp = (*transport)->open_rtcp({.destination = {.address = own_group(), .port = 45041}});
-    if (!group || !rtcp) {
+    auto rtcp = (*transport)->open_rtcp({.destination = rtcp_endpoint_for({.address = own_group(), .port = port})});
+    if ((!group) || (!rtcp)) {
         std::println("  skipped: cannot join a group on lo");
         return;
     }
@@ -419,7 +485,7 @@ TEST(aes67_udp, a_rendered_send_is_the_serialised_packet_byte_for_byte)
 {
     auto transport = UdpTransport::open("lo");
     EXPECT_TRUE(transport.has_value());
-    Endpoint const destination{.address = own_loopback(), .port = 45020};
+    Endpoint const destination{.address = own_loopback(), .port = free_port_pair()};
     auto rx = (*transport)->open_receive(destination);
     EXPECT_TRUE(rx.has_value());
     auto tx = (*transport)->open_send({.destination = destination});
@@ -492,9 +558,8 @@ TEST(aes67_udp, sender_renders_each_payload_once_straight_into_the_batch)
     auto transport = UdpTransport::open("lo");
     EXPECT_TRUE(transport.has_value());
 
-    uint16_t port_number = 45030;
     for (auto const& format : RENDER_FORMATS) {
-        Endpoint const destination{.address = own_loopback(), .port = port_number++};
+        Endpoint const destination{.address = own_loopback(), .port = free_port_pair()};
         auto rx = (*transport)->open_receive(destination);
         EXPECT_TRUE(rx.has_value());
 
@@ -561,8 +626,8 @@ TEST(aes67_udp, a_unicast_stream_to_another_host_is_refused)
     EXPECT_TRUE(transport.has_value());
     Receiver receiver{STEREO_L24, {}, **transport};
     auto const refused = receiver.configure(stream_session({.address = IPv4Address{192, 0, 2, 77}, .port = 45020}));
-    EXPECT_TRUE(!refused && refused.error() == Aes67Error::foreign_destination);
-    EXPECT_TRUE(receiver.state() == State::error && receiver.error() == Aes67Error::foreign_destination);
+    EXPECT_TRUE((!refused) && (refused.error() == Aes67Error::foreign_destination));
+    EXPECT_TRUE((receiver.state() == State::error) && (receiver.error() == Aes67Error::foreign_destination));
 }
 
 // A unicast sender's socket leaves by its interface from its address, with the TTL asked and priority 0, so its
@@ -574,8 +639,9 @@ TEST(aes67_udp, a_unicast_send_socket_is_pinned_to_its_interface_at_priority_zer
     if (!info) {
         return;
     }
-    EXPECT_TRUE(info->loopback && is_local(*info, own_loopback()) && !is_local(*info, IPv4Address{10, 0, 0, 9}));
-    auto fd = open_send_socket(*info, {.destination = {.address = own_loopback(), .port = 45022}, .ttl = 7});
+    EXPECT_TRUE(info->loopback && is_local(*info, own_loopback()) && (!is_local(*info, IPv4Address{10, 0, 0, 9})));
+    uint16_t const port = free_port_pair();
+    auto fd = open_send_socket(*info, {.destination = {.address = own_loopback(), .port = port}, .ttl = 7});
     EXPECT_TRUE(fd.has_value());
     if (!fd) {
         return;
@@ -590,12 +656,15 @@ TEST(aes67_udp, a_unicast_send_socket_is_pinned_to_its_interface_at_priority_zer
     socklen_t bound_length = sizeof(bound);
     EXPECT_EQ(::getsockname(fd->get(), reinterpret_cast<sockaddr*>(&bound), &bound_length), 0);
     EXPECT_TRUE(net::ipv4_endpoint(bound).address == info->address);
-    auto group = open_send_socket(*info, {.destination = {.address = own_group(), .port = 45022}});
+    auto group = open_send_socket(*info, {.destination = {.address = own_group(), .port = port}});
     EXPECT_TRUE(group.has_value());
     EXPECT_EQ(::getsockopt(group->get(), SOL_SOCKET, SO_PRIORITY, &value, &length), 0);
     EXPECT_EQ(value, 2);  // a group's keeps the one AF41 maps to (TC_PRIO_BULK, rt_tos2priority())
+    bound_length = sizeof(bound);
+    EXPECT_EQ(::getsockname(group->get(), reinterpret_cast<sockaddr*>(&bound), &bound_length), 0);
+    EXPECT_EQ(net::ipv4_endpoint(bound).port, port);  // a group's from its own port
     // a unicast stream's RTCP socket leaves as its stream's: by the interface, with its TTL, at priority 0
-    auto rtcp = open_rtcp_socket(*info, {.destination = {.address = own_loopback(), .port = 45023}, .ttl = 9});
+    auto rtcp = open_rtcp_socket(*info, {.destination = rtcp_endpoint_for({.address = own_loopback(), .port = port}), .ttl = 9});
     EXPECT_TRUE(rtcp.has_value());
     if (!rtcp) {
         return;
@@ -610,18 +679,156 @@ TEST(aes67_udp, a_unicast_send_socket_is_pinned_to_its_interface_at_priority_zer
     EXPECT_EQ(ntohl(index), info->index);
 }
 
+namespace {
+
+/// IP_MULTICAST_LOOP on `fd`, or -1 when it cannot be read.
+auto multicast_loop_for(int const fd) -> int
+{
+    int value = -1;
+    socklen_t length = sizeof(value);
+    return ::getsockopt(fd, IPPROTO_IP, IP_MULTICAST_LOOP, &value, &length) == 0 ? value : -1;
+}
+
+/// The sockets this process has open, by descriptor.
+auto open_sockets() -> std::vector<int>
+{
+    std::vector<int> sockets;
+    for (int fd = 0; fd < 1024; ++fd) {
+        struct stat status{};
+        if ((::fstat(fd, &status) == 0) && S_ISSOCK(status.st_mode)) {
+            sockets.push_back(fd);
+        }
+    }
+    return sockets;
+}
+
+/// IP_MULTICAST_LOOP on the socket a UdpTransport on lo opens for a group's sender, or -1.
+auto sender_multicast_loop(UdpTransport::Options const& options) -> int
+{
+    auto transport = UdpTransport::open("lo", options);
+    auto const before = open_sockets();
+    auto port = transport ? (*transport)->open_send({.destination = {.address = own_group(), .port = free_port_pair()}})
+                          : statusbar::failure(Aes67Error::interface_not_found);
+    auto const after = open_sockets();
+    auto const added = std::ranges::find_if(after, [&](int const fd) { return !std::ranges::contains(before, fd); });
+    return port && (added != after.end()) ? multicast_loop_for(*added) : -1;
+}
+
+}  // namespace
+
+// A group's sender does not loop its datagrams back to this host unless asked; an RTCP port on a group does, so
+// the host's other sessions there see its reports.
+TEST(aes67_udp, a_group_sender_does_not_loop_its_sends_back)
+{
+    auto info = find_interface("lo");
+    EXPECT_TRUE(info.has_value());
+    if (!info) {
+        return;
+    }
+    Endpoint const group{.address = own_group(), .port = free_port_pair()};
+    auto quiet = open_send_socket(*info, {.destination = group});
+    auto looped = open_send_socket(*info, {.destination = group}, true);
+    EXPECT_TRUE(quiet.has_value() && looped.has_value());
+    if ((!quiet) || (!looped)) {
+        return;
+    }
+    EXPECT_EQ(multicast_loop_for(quiet->get()), 0);
+    EXPECT_EQ(multicast_loop_for(looped->get()), 1);
+    EXPECT_EQ(sender_multicast_loop({}), 0);
+    EXPECT_EQ(sender_multicast_loop({.multicast_loop = true}), 1);
+    auto rtcp = open_rtcp_socket(*info, {.destination = rtcp_endpoint_for(group)});
+    if (!rtcp) {
+        std::println("  skipped the RTCP port: cannot join a group on lo");
+        return;
+    }
+    EXPECT_EQ(multicast_loop_for((*rtcp)->fd()), 1);
+}
+
+// A group's datagrams leave from the group's own port, as a receiver of the group on the same host sees them, and
+// the send socket, sharing that port, receives none of them itself
+TEST(aes67_udp, a_group_s_datagrams_leave_from_its_port)
+{
+    auto transport = UdpTransport::open("lo");
+    EXPECT_TRUE(transport.has_value());
+    Endpoint const group{.address = own_group(), .port = free_port_pair()};
+    auto port = (*transport)->open_receive(group);
+    auto info = find_interface("lo");
+    auto fd = info ? open_send_socket(*info, {.destination = group}) : statusbar::failure(Aes67Error::interface_not_found);
+    if ((!port) || (!fd)) {
+        std::println("  skipped: cannot join a group on lo");
+        return;
+    }
+    std::array<uint8_t, 4> const payload{1, 2, 3, 4};
+    sockaddr_in to = net::ipv4_sockaddr_in(group.address, group.port);
+    EXPECT_EQ(::sendto(fd->get(), payload.data(), payload.size(), 0, net::sockaddr_cast(to), sizeof(to)), 4);
+    std::array<Datagram, UdpTransport::RECEIVE_BATCH> batch{};
+    size_t n = 0;
+    for (int tries = 0; (tries < 200) && (n == 0); ++tries) {
+        n = (*port)->receive(batch);
+        std::this_thread::sleep_for(std::chrono::milliseconds{n == 0 ? 1 : 0});
+    }
+    if (n == 0) {
+        std::println("  skipped: the host does not route multicast on lo");
+        return;
+    }
+    EXPECT_EQ(batch[0].source.port, group.port);
+    EXPECT_TRUE(batch[0].source.address == info->address);
+    std::array<uint8_t, 16> echo{};
+    EXPECT_EQ(::recv(fd->get(), echo.data(), echo.size(), MSG_DONTWAIT), -1);  // nothing for the send socket
+}
+
 TEST(aes67_udp, a_source_specific_group_is_joined_on_loopback)
 {
     auto transport = UdpTransport::open("lo");
     EXPECT_TRUE(transport.has_value());
     auto const own = own_group();
-    Endpoint const group{.address = IPv4Address{232, own.octet(1), own.octet(2), own.octet(3)}, .port = 45232};
+    Endpoint const group{.address = IPv4Address{232, own.octet(1), own.octet(2), own.octet(3)}, .port = free_port_pair()};
     auto port = (*transport)->open_receive_from(group, IPv4Address{127, 0, 0, 1});
     if (!port) {
         std::println("  skipped: cannot join a group on lo");
         return;
     }
     EXPECT_FALSE((*transport)->open_receive_from(group, IPv4Address{239, 1, 1, 1}).has_value());
+}
+
+namespace {
+
+/// The source address IP_MULTICAST_IF gives `fd`'s sends to a group (0.0.0.0: the route's), or 255.255.255.255 when it
+/// cannot be read.
+auto multicast_source_for(int const fd) -> IPv4Address
+{
+    in_addr address{};
+    socklen_t length = sizeof(address);
+    if (::getsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &address, &length) != 0) {
+        return IPv4Address{255, 255, 255, 255};
+    }
+    return IPv4Address{ntohl(address.s_addr)};
+}
+
+}  // namespace
+
+// A group's RTP and RTCP sockets send from the interface's address, the one the SDP's origin and source-filter name:
+// bound to the group, they would otherwise send from the route's source, another interface's when this one's
+// addresses are all link scope (RFC 3550 Section 6, RFC 4570).
+TEST(aes67_udp, a_group_s_sockets_send_from_the_interface_address)
+{
+    auto transport = UdpTransport::open("lo");
+    auto info = find_interface("lo");
+    EXPECT_TRUE(transport.has_value() && info.has_value());
+    if ((!transport) || (!info)) {
+        return;
+    }
+    EXPECT_TRUE((*transport)->local_address() == info->address);
+    uint16_t const port = free_port_pair();
+    auto rtp = open_send_socket(*info, {.destination = {.address = own_group(), .port = port}});
+    EXPECT_TRUE(rtp.has_value());
+    EXPECT_TRUE(rtp && (multicast_source_for(rtp->get()) == info->address));
+    auto rtcp = open_rtcp_socket(*info, {.destination = rtcp_endpoint_for({.address = own_group(), .port = port})});
+    if (!rtcp) {
+        std::println("  skipped the RTCP port: cannot join a group on lo");
+        return;
+    }
+    EXPECT_TRUE(multicast_source_for((*rtcp)->fd()) == info->address);
 }
 
 TEST_MAIN(padl_aes67, aes67_udp_test)

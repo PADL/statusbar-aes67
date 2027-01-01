@@ -7,6 +7,11 @@ what it refuses; the module overview is [AES67_MODULE.md](AES67_MODULE.md).
 
 ## Receiver
 
+- `configure()` makes a `ReceivePlan` from the SDP (`receive_plan()`, with the grandmaster its
+  ts-refclk names, `named_grandmaster()`) and opens the transport for it; each packet then goes through a `Depacketizer` (admission, SSRC learning, the sequence
+  check and reorder window, jitter, counters) and is placed by the offset. The `Receiver` keeps
+  the SDP, the offset, the port, its state and the due-tick gate. Over a frame port
+  ([AES67_TRANSPORTS.md](AES67_TRANSPORTS.md)) the port does that work, by the same rules.
 - `configure()` accepts the media's group and port, payload type, encoding, channels and
   rate, an RFC 4570 source filter if any, and the RFC 7273 direct media clock offset. It
   prefers the offered format with the receiver's encoding (`Media::prefer()`), else the
@@ -58,6 +63,13 @@ what it refuses; the module overview is [AES67_MODULE.md](AES67_MODULE.md).
   ahead of capture has its packets read up to a packet time late. Over XDP
   (`drain_every_tick()`), a port keeps datagrams only for the tick they arrived in, so
   there is no gate.
+- `discard_arrived()`, instead of `drain()` on a tick that cannot place frames (no PTP),
+  reads what arrived and drops it uncounted, and restarts the sequence (the learnt source
+  and offset kept) if it read any.
+  Otherwise a port opened before its clock runs (UDP) holds the oldest packets at the
+  first drain: they are placed stale, and the packets the kernel dropped once its buffer
+  filled count as lost when fewer than `MAX_DROPOUT` (a 1 ms stream's 3 s), but not at
+  125 µs, where the same gap is a jump that restarts the sequence.
 - Counters: `packets` and `frames` handed on; `lost`, frames in sequence gaps not (yet)
   filled; `late`, frames that arrived out of order (after a later packet), still handed
   on; `dropped`, packets refused, and `drops` the same by `DropReason`: `not_rtp` (no RTP

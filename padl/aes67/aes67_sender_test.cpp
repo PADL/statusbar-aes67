@@ -23,6 +23,7 @@
 #include <deque>
 #include <memory>
 #include <print>
+#include <span>
 #include <string>
 #include <thread>
 #include <utility>
@@ -35,6 +36,66 @@
 using namespace statusbar;
 using namespace padl::aes67;
 using statusbar::ip::IPv4Address;
+
+namespace {
+
+/// One stream sent twice from the same pattern: as packets, and as frames written to a frame port whose engine sends
+/// its run by a PacketSchedule (LoopTransport::FrameTx::send_due(), after each tick).
+struct TwoSenders
+{
+    explicit TwoSenders(uint32_t const start_lead = 0, uint32_t const phase = 0)
+    {
+        frames.frame_ports = true;
+        frames.start_lead = start_lead;
+        packet.set_packet_phase(phase);
+        frame.set_packet_phase(phase);
+    }
+    /// Both configured to `destination`.
+    auto configure(Destination const& destination) -> bool
+    {
+        return packet.configure(destination).has_value() && frame.configure(destination).has_value();
+    }
+    /// Both ticked at `now_index`, then the frame port's engine.
+    void tick(uint64_t const now_index)
+    {
+        packet.tick(now_index, 0);
+        frame.tick(now_index, 0);
+        if (frames.frame_tx != nullptr) {
+            frames.frame_tx->send_due(now_index);
+        }
+    }
+    /// Both sent the same packets (sequence numbers by their difference from the first), the frame path's run
+    /// starting `skip` packets after the packet path's.
+    void expect_same_packets(size_t const skip = 0) const
+    {
+        EXPECT_EQ(packets.queue.size(), frames.queue.size() + skip);
+        auto const a0 = padl::rtp::parse_rtp(packets.queue.at(skip).bytes);
+        auto const b0 = padl::rtp::parse_rtp(frames.queue.at(0).bytes);
+        for (size_t i = 0; i < std::min(packets.queue.size() - skip, frames.queue.size()); ++i) {
+            auto const a = padl::rtp::parse_rtp(packets.queue[skip + i].bytes);
+            auto const b = padl::rtp::parse_rtp(frames.queue[i].bytes);
+            EXPECT_TRUE(a && b && a0 && b0 && (a->header.timestamp.get() == b->header.timestamp.get()));
+            EXPECT_TRUE(
+                a && b && std::ranges::equal(a->payload, b->payload) && (b->header.payload_type() == a->header.payload_type()));
+            EXPECT_TRUE(
+                a && b && a0 && b0 &&
+                (static_cast<uint16_t>(a->header.sequence.get() - a0->header.sequence.get()) ==
+                 static_cast<uint16_t>(b->header.sequence.get() - b0->header.sequence.get())));
+            EXPECT_TRUE(b && (b->header.ssrc.get() == frame.ssrc()));
+        }
+    }
+
+    LoopTransport packets;
+    LoopTransport frames;
+    PatternSource packet_source{6};
+    PatternSource frame_source{6};
+    Sender packet{STEREO_L24, packet_source.provider(), packets, "Test"};
+    Sender frame{STEREO_L24, frame_source.provider(), frames, "Test"};
+};
+
+Destination const GROUP{.address = IPv4Address{239, 69, 1, 2}, .port = 5004, .payload_type = 98};
+
+}  // namespace
 
 TEST(aes67_sender, announces_l32_that_an_l32_receiver_accepts)
 {
@@ -70,10 +131,43 @@ TEST(aes67_sender, a_packet_departs_at_the_time_of_the_tick_that_sends_it)
     sender.tick(102, T0 + 2'125'000);
     EXPECT_TRUE((transport.departures == std::vector<uint64_t>{T0 + 1'125'000, T0 + 2'125'000}));
     sender.tick(150, 0);  // untimed
-    EXPECT_TRUE(!transport.departures.empty() && transport.departures.back() == 0);
+    EXPECT_TRUE((!transport.departures.empty()) && (transport.departures.back() == 0));
     // A stalled sender catches up in one tick: every packet of the burst departs at that tick.
     sender.tick(300, T0 + 6'250'000);
-    EXPECT_TRUE(transport.departures.size() >= 5 && transport.departures.back() == T0 + 6'250'000);
+    EXPECT_TRUE((transport.departures.size() >= 5) && (transport.departures.back() == (T0 + 6'250'000)));
+}
+
+// A sender's launch place moves its packets' departure that far past the tick (its place on the transport); a tick
+// without a time stays untimed, the place not added
+TEST(aes67_sender, a_launch_place_moves_the_departure_past_the_tick)
+{
+    LoopTransport transport;
+    PatternSource source{6};
+    Sender sender{STEREO_L24, source.provider(), transport, "Test"};
+    sender.set_launch_place_ns(62'500);
+    EXPECT_EQ(sender.launch_place_ns(), uint64_t{62'500});
+    EXPECT_TRUE(sender.configure(Destination{.address = IPv4Address{239, 69, 1, 2}, .port = 5004, .payload_type = 98}));
+    constexpr uint64_t T0 = 1'700'000'000'000'000'000ULL;
+    sender.tick(54, T0 + 1'125'000);
+    sender.tick(102, T0 + 2'125'000);
+    EXPECT_TRUE((transport.departures == std::vector<uint64_t>{T0 + 1'187'500, T0 + 2'187'500}));
+    sender.tick(150, 0);
+    EXPECT_TRUE((!transport.departures.empty()) && (transport.departures.back() == 0));
+}
+
+// A port whose packets another device gathers names the send offset they leave at; else the sender's own is in force
+TEST(aes67_sender, the_send_offset_in_force_is_its_ports_while_it_names_one)
+{
+    LoopTransport transport;
+    PatternSource source{6};
+    Sender sender{STEREO_L24, source.provider(), transport, "Test"};
+    EXPECT_FALSE(sender.send_offset_in_force().has_value());  // no port yet
+    EXPECT_TRUE(sender.configure(Destination{.address = IPv4Address{239, 69, 1, 2}, .port = 5004, .payload_type = 98}));
+    EXPECT_FALSE(sender.send_offset_in_force().has_value());  // its own, send_offset()
+    transport.in_force = 0U;
+    EXPECT_TRUE((sender.send_offset_in_force() == std::optional<uint32_t>{0}) && (sender.send_offset() == 6));
+    transport.in_force.reset();
+    EXPECT_FALSE(sender.send_offset_in_force().has_value());
 }
 
 TEST(aes67_sender, writes_sdp_that_parses_back)
@@ -118,6 +212,9 @@ TEST(aes67_sender, writes_sdp_that_parses_back)
     EXPECT_TRUE(text.find("a=mediaclk:direct=0\r\n") != std::string::npos);
     EXPECT_TRUE(text.find("a=clock-domain:PTPv2 0\r\n") != std::string::npos);
     EXPECT_TRUE(parsed->effective_clock_domain(media) == uint8_t{0});
+    // RAVENNA's: the domain at session level too, and the timestamp at its epoch.
+    EXPECT_TRUE(parsed->clock_domain == uint8_t{0});
+    EXPECT_TRUE(text.find("a=sync-time:0\r\na=framecount:48\r\n") != std::string::npos);
 
     // Reconfiguring bumps the version and keeps the session id.
     EXPECT_TRUE(sender.configure(Destination{.address = IPv4Address{239, 69, 1, 3}, .port = 5004}));
@@ -139,6 +236,7 @@ TEST(aes67_sender, writes_sdp_that_parses_back)
     EXPECT_EQ(sender.session()->session_version, again->session_version + 2);
     EXPECT_TRUE(padl::sdp::to_string(*sender.session()).find("ts-refclk") == std::string::npos);
     EXPECT_TRUE(padl::sdp::to_string(*sender.session()).find("clock-domain") == std::string::npos);
+    EXPECT_TRUE(padl::sdp::to_string(*sender.session()).find("sync-time") == std::string::npos);
 
     // A new name is a new s=, one version on, the same session id; the same name changes nothing.
     sender.set_name("Bridge : Test");
@@ -152,6 +250,41 @@ TEST(aes67_sender, writes_sdp_that_parses_back)
     Sender replacement{STEREO_L24, source.provider(), transport, "Test"};
     replacement.continue_from(sender);
     EXPECT_EQ(replacement.name(), std::string{"Bridge : Test"});
+}
+
+// RFC 8866 Section 5.2: a duplicated session (sdp::duplicated_session()) announces the primary's version, which moves
+// on when only the secondary leg changes once the secondary follows it
+TEST(aes67_sender, a_secondary_leg_change_advances_its_leader_version)
+{
+    LoopTransport red;
+    LoopTransport blue;
+    PatternSource source{6};
+    Sender primary{STEREO_L24, source.provider(), red, "Test"};
+    Sender secondary{STEREO_L24, source.provider(), blue, "Test"};
+    secondary.set_version_leader(&primary);
+    EXPECT_TRUE(primary.configure(Destination{.address = IPv4Address{239, 69, 1, 2}, .port = 5004}));
+    EXPECT_TRUE(secondary.configure(Destination{.address = IPv4Address{239, 69, 1, 2}, .port = 5004}));
+    auto const pair = [&] {
+        return padl::sdp::duplicated_session(
+            primary.session().value_or(padl::sdp::Session{}), secondary.session().value_or(padl::sdp::Session{}));
+    };
+    auto const before = pair();
+    secondary.set_grandmaster(GRANDMASTER);
+    auto const after = pair();
+    EXPECT_EQ(after.session_version, before.session_version + 1);
+    EXPECT_EQ(after.session_id, before.session_id);
+    EXPECT_TRUE(
+        padl::sdp::to_string(after).find("a=ts-refclk:ptp=IEEE1588-2008:00-1D-C1-FF-FE-12-34-56:0\r\n") != std::string::npos);
+    secondary.set_grandmaster(GRANDMASTER);  // unchanged: neither moves
+    EXPECT_EQ(pair().session_version, after.session_version);
+    {
+        auto const hold = secondary.hold_reports();  // the secondary's media declares IPMX: the pair one on again
+        EXPECT_EQ(pair().session_version, after.session_version + 1);
+    }
+    Sender replacement{STEREO_L24, source.provider(), blue, "Test"};
+    replacement.continue_from(secondary);  // the leader is the caller's to set again
+    replacement.set_name("Renamed");
+    EXPECT_EQ(pair().session_version, after.session_version + 2);  // the hold's end only
 }
 
 TEST(aes67_sender, an_802_1as_grandmaster_is_named_without_a_domain)
@@ -185,12 +318,12 @@ TEST(aes67_sender, a_traceable_grandmaster_is_named_and_said_traceable)
     std::string const text = padl::sdp::to_string(*sender.session());
     auto const named = text.find("a=ts-refclk:ptp=IEEE1588-2008:00-1D-C1-FF-FE-12-34-56:0\r\n");
     auto const traceable = text.find("a=ts-refclk:ptp=IEEE1588-2008:traceable\r\n");
-    EXPECT_TRUE(named != std::string::npos && traceable != std::string::npos && named < traceable);
+    EXPECT_TRUE((named != std::string::npos) && (traceable != std::string::npos) && (named < traceable));
     auto const parsed = padl::sdp::parse(text);
     EXPECT_TRUE(parsed.has_value());
     auto const clocks = parsed->effective_clocks(parsed->media.at(0));
     EXPECT_EQ(clocks.size(), size_t{2});
-    EXPECT_TRUE(clocks.size() == 2 && clocks[0].grandmaster == GRANDMASTER.identity && clocks[1].traceable);
+    EXPECT_TRUE((clocks.size() == 2) && (clocks[0].grandmaster == GRANDMASTER.identity) && clocks[1].traceable);
 }
 
 TEST(aes67_sender, a_traceable_802_1as_grandmaster_is_said_traceable_under_its_version)
@@ -294,7 +427,7 @@ TEST(aes67_sender, sends_packets_on_the_grid_when_due)
     EXPECT_EQ(sender.counters().packets, uint64_t{1});
     EXPECT_EQ(transport.queue.size(), size_t{6});
     auto const next = padl::rtp::parse_rtp(transport.queue.back().bytes);
-    EXPECT_TRUE(next && next->header.ssrc.get() == ssrc && next->header.sequence.get() == expected_seq);
+    EXPECT_TRUE(next && (next->header.ssrc.get() == ssrc) && (next->header.sequence.get() == expected_seq));
     EXPECT_TRUE(sender.state() == State::running);
 }
 
@@ -698,8 +831,9 @@ TEST(aes67_sender, a_sender_on_a_drifting_index_sends_every_packet_once)
             for (size_t i = 0; i < transport.queue.size(); ++i) {
                 auto const packet = padl::rtp::parse_rtp(transport.queue[i].bytes);
                 uint32_t const ts = packet->header.timestamp.get();
-                in_order = in_order && ts == first_ts + static_cast<uint32_t>(i * fpp) &&
-                    packet->header.sequence.get() == static_cast<uint16_t>(first_seq + i) && packet->payload[0] == pattern(ts, 0);
+                in_order = in_order && (ts == (first_ts + static_cast<uint32_t>(i * fpp))) &&
+                    (packet->header.sequence.get() == static_cast<uint16_t>(first_seq + i)) &&
+                    (packet->payload[0] == pattern(ts, 0));
             }
             EXPECT_TRUE(in_order);
             EXPECT_EQ(sender.counters().packets, uint64_t{transport.queue.size()});
@@ -729,6 +863,7 @@ TEST(aes67_sender, a_foreign_domain_output_announces_mediaclk_sender)
     std::string const text = padl::sdp::to_string(session);
     EXPECT_TRUE(text.find("a=mediaclk:sender\r\n") != std::string::npos);
     EXPECT_TRUE(text.find("direct") == std::string::npos);
+    EXPECT_TRUE(text.find("sync-time") == std::string::npos);
     // The reference the sender reports are in stays the grandmaster (RFC 7273 Section 4.8).
     EXPECT_TRUE(text.find("a=ts-refclk:ptp=IEEE1588-2008:00-1D-C1-FF-FE-12-34-56:0\r\n") != std::string::npos);
     EXPECT_TRUE(text.find("a=clock-domain:PTPv2 0\r\n") != std::string::npos);
@@ -796,7 +931,7 @@ TEST(aes67_sender, a_tag_is_kept_for_the_next_configure_and_a_refused_one_is_not
     transport.refuse_tag = true;
     EXPECT_TRUE(sender.set_vlan(std::nullopt));
     auto const refused = sender.set_vlan(tag);
-    EXPECT_TRUE(!refused && refused.error() == std::errc::operation_not_supported);
+    EXPECT_TRUE((!refused) && (refused.error() == std::errc::operation_not_supported));
     EXPECT_FALSE(sender.vlan().has_value());
     EXPECT_FALSE(transport.vlan.has_value());
 }
@@ -912,6 +1047,602 @@ TEST(aes67_sender, extension_attributes_are_announced_one_session_version_on)
     replacement.continue_from(sender);
     EXPECT_TRUE(replacement.configure(Destination{.address = IPv4Address{239, 69, 1, 2}, .port = 5004}));
     EXPECT_TRUE(padl::sdp::to_string(session_for(replacement)).find("a=x-test-id:1234\r\n") != std::string::npos);
+}
+
+// A frame port's engine, run by a PacketSchedule from the SendRun the Sender gives it, sends in each tick the packets
+// the packet path sends, with the same timestamps and payloads; missing frames are silence and a stall skips alike.
+TEST(aes67_sender, a_frame_port_sends_what_the_packet_path_sends)
+{
+    TwoSenders senders{0, 18};
+    EXPECT_TRUE(senders.configure(GROUP));
+    EXPECT_TRUE(senders.frames.frame_tx != nullptr);
+    uint64_t const base = (48'000ULL * 1'000'000) + 7;
+    senders.packet_source.refuse_index = senders.frame_source.refuse_index = base + (20 * FPP) + 18 - (base % FPP);
+    for (uint64_t now = base; now < (base + 3000); now += 6) {
+        senders.tick(now);
+        EXPECT_EQ(senders.packets.queue.size(), senders.frames.queue.size());  // in the same tick
+    }
+    senders.tick(base + 3000 + (20 * uint64_t{FPP}));  // a stall: both skip ahead
+    senders.expect_same_packets();
+    EXPECT_TRUE(senders.packet.counters() == senders.frame.counters());
+    EXPECT_EQ(senders.frame.counters().lost, uint64_t{FPP} + (19 * uint64_t{FPP}));  // a missing packet, then the skip
+    auto const first = padl::rtp::parse_rtp(senders.frames.queue.front().bytes);
+    auto const& runs = senders.frames.frame_tx->runs;
+    EXPECT_EQ(runs.size(), size_t{1});
+    EXPECT_TRUE(first && (runs.size() == 1) && (runs[0].ssrc == senders.frame.ssrc()) && (runs[0].send_offset == 6));
+    EXPECT_TRUE(first && (runs.size() == 1) && (runs[0].first_sequence == first->header.sequence.get()));
+    EXPECT_TRUE(first && (runs.size() == 1) && (static_cast<uint32_t>(runs[0].first_index) == first->header.timestamp.get()));
+    EXPECT_EQ(runs[0].first_index % FPP, uint64_t{18});
+    EXPECT_EQ(senders.frame.send_state().first_index, senders.packet.send_state().first_index);
+    EXPECT_TRUE(senders.frame.state() == State::running);
+}
+
+// A frame port's run starts its start lead past the newest due packet, on the grid, so it can accept the run off the
+// real-time thread; a pause stops it, and the next tick starts a new run under a new SSRC.
+TEST(aes67_sender, a_frame_port_run_starts_its_lead_ahead_and_a_pause_stops_it)
+{
+    TwoSenders senders{100};
+    EXPECT_TRUE(senders.configure(GROUP));
+    uint64_t const base = 48'000ULL * 1'000'000;
+    senders.tick(base + 53);  // the packet path sends packet base
+    auto const& tx = *senders.frames.frame_tx;
+    EXPECT_EQ(tx.runs.size(), size_t{1});
+    EXPECT_TRUE(senders.frames.queue.empty());
+    EXPECT_EQ(tx.runs[0].first_index, base + (3 * uint64_t{FPP}));  // 100 frames, rounded up to the grid
+    EXPECT_EQ(senders.frame.send_state().first_index, base + (3 * uint64_t{FPP}));
+    EXPECT_FALSE(senders.frame.send_state().sent);
+    for (uint64_t now = base + 59; now < (base + 1000); now += 6) {
+        senders.tick(now);
+    }
+    senders.expect_same_packets(3);  // the frame port's run starts three packets on
+    auto const first = padl::rtp::parse_rtp(senders.frames.queue.front().bytes);
+    EXPECT_TRUE(first && (first->header.timestamp.get() == static_cast<uint32_t>(base + (3 * uint64_t{FPP}))));
+    EXPECT_TRUE(senders.frame.send_state().sent);
+
+    uint32_t const ssrc = senders.frame.ssrc();
+    senders.frame.pause();
+    EXPECT_EQ(tx.stops, size_t{1});
+    senders.frame.tick(base + 2000, 0);
+    EXPECT_EQ(tx.runs.size(), size_t{2});
+    EXPECT_TRUE((tx.runs.size() == 2) && (tx.runs[1].ssrc != ssrc) && (tx.runs[1].ssrc == senders.frame.ssrc()));
+    EXPECT_TRUE((tx.runs.size() == 2) && (tx.runs[1].first_index == (base + (43 * uint64_t{FPP}))));  // newest 40, three on
+}
+
+// A run held for its first report starts its engine where the packet path's first packet goes; a new send offset
+// reaches the engine from the tick.
+TEST(aes67_sender, a_frame_port_run_held_for_its_report_starts_where_the_packet_path_does)
+{
+    TwoSenders senders;
+    EXPECT_TRUE(senders.configure(GROUP));
+    auto const packet_hold = senders.packet.hold_reports();
+    auto const frame_hold = senders.frame.hold_reports();
+    uint64_t const base = 48'000ULL * 1'000'000;
+    for (uint64_t now = base; now < (base + 3000); now += 6) {
+        senders.tick(now);
+    }
+    auto const& tx = *senders.frames.frame_tx;
+    EXPECT_EQ(tx.runs.size(), size_t{1});
+    EXPECT_TRUE((tx.runs.size() == 1) && (tx.runs[0].first_index == senders.packet.send_state().first_index));
+    EXPECT_TRUE(!senders.packets.queue.empty());
+    senders.expect_same_packets();
+    senders.packet.set_send_offset(12);
+    senders.frame.set_send_offset(12);
+    for (uint64_t now = base + 3000; now < (base + 4000); now += 6) {
+        senders.tick(now);
+    }
+    EXPECT_EQ(tx.send_offset, uint32_t{12});
+    senders.expect_same_packets();
+    EXPECT_TRUE(senders.packet.counters() == senders.frame.counters());
+}
+
+// A frame port with no room for a packet's frames: dropped, its frames still pulled and counted, as a packet the
+// transport has no buffer for.
+TEST(aes67_sender, a_frame_port_without_room_counts_what_a_packet_port_without_a_buffer_does)
+{
+    TwoSenders senders;
+    EXPECT_TRUE(senders.configure(GROUP));
+    uint64_t const base = 48'000ULL * 1'000'000;
+    senders.tick(base + 53);
+    senders.packets.refuse = senders.frames.refuse = true;
+    senders.packet_source.refuse_index = senders.frame_source.refuse_index = base + (2 * uint64_t{FPP});
+    for (uint64_t now = base + 59; now < (base + 300); now += 6) {
+        senders.tick(now);
+    }
+    EXPECT_TRUE(senders.packet.counters() == senders.frame.counters());
+    senders.expect_same_packets();  // the dropped ones left out on both paths
+    EXPECT_EQ(senders.frame.counters().dropped, uint64_t{5});
+    EXPECT_EQ(senders.frame.counters().lost, uint64_t{FPP});
+    EXPECT_EQ(senders.packet_source.pulls, senders.frame_source.pulls);
+}
+
+// A frame port's error() is the sender's as a transport's send error is: State::error while it lasts, through a pause,
+// ready again once it clears; the transport's own comes first, and a packet port's sender never asks a frame port.
+TEST(aes67_sender, a_frame_ports_error_is_reported_as_the_transports_send_error_is)
+{
+    LoopTransport transport;
+    transport.frame_ports = true;
+    PatternSource source{6};
+    Sender sender{STEREO_L24, source.provider(), transport, "Test"};
+    sender.set_send_offset(0);
+    EXPECT_TRUE(sender.configure(GROUP));
+    uint64_t const base = 48'000ULL * 1'000'000;
+    sender.tick(base + 47, 0);
+    EXPECT_TRUE((sender.state() == State::running) && (!sender.error()));
+    transport.frame_error = std::make_error_code(std::errc::io_error);
+    sender.tick(base + 95, 0);
+    EXPECT_TRUE((sender.state() == State::error) && (sender.error() == std::errc::io_error));
+    sender.tick(base + 143, 0);  // a packet written: still in error
+    EXPECT_TRUE((sender.state() == State::error) && (sender.counters().packets == 3));
+    transport.failing = std::error_code{EINVAL, std::system_category()};
+    sender.tick(base + 143, 0);
+    EXPECT_TRUE(sender.error() == std::errc::invalid_argument);  // the transport's first
+    transport.failing.clear();
+    sender.pause();
+    EXPECT_TRUE((sender.state() == State::error) && (sender.error() == std::errc::io_error));  // paused, the port refusing
+    transport.frame_error.clear();
+    sender.pause();
+    EXPECT_TRUE((sender.state() == State::idle) && (!sender.error()));
+    transport.frame_error = std::make_error_code(std::errc::io_error);
+    sender.tick(base + 191, 0);
+    EXPECT_TRUE(sender.state() == State::error);
+    transport.frame_error.clear();
+    sender.tick(base + 191, 0);  // nothing due, but the port sends again
+    EXPECT_TRUE((sender.state() == State::ready) && (!sender.error()));
+    sender.tick(base + 239, 0);
+    EXPECT_TRUE(sender.state() == State::running);
+
+    LoopTransport packets;
+    packets.frame_error = std::make_error_code(std::errc::io_error);
+    Sender packet{STEREO_L24, source.provider(), packets, "Test"};
+    packet.set_send_offset(0);
+    EXPECT_TRUE(packet.configure(GROUP));
+    packet.tick(base + 47, 0);
+    EXPECT_TRUE((packet.state() == State::running) && (!packet.error()) && (packets.queue.size() == 1));
+}
+
+// A session's group given no TTL is sent to with its scope's (RFC 5771 Section 4): 1 in 224.0.0.0/24, else 32.
+TEST(aes67_sender, a_group_given_no_ttl_is_sent_to_with_its_scopes)
+{
+    LoopTransport transport;
+    PatternSource source{6};
+    Sender sender{STEREO_L24, source.provider(), transport, "Test"};
+    auto session = stream_session({.address = IPv4Address{224, 0, 0, 107}, .port = 5004});
+    session.connection->ttl = 0;
+    EXPECT_TRUE(sender.configure(session).has_value());
+    EXPECT_EQ(transport.send_plans.back().ttl, uint8_t{1});
+    session.connection = padl::sdp::Connection{.address = IPv4Address{239, 69, 1, 2}};
+    EXPECT_TRUE(sender.configure(session).has_value());
+    EXPECT_EQ(transport.send_plans.back().ttl, uint8_t{32});
+    session.connection = padl::sdp::Connection{.address = IPv4Address{224, 0, 0, 107}, .ttl = 16};  // one given wins
+    EXPECT_TRUE(sender.configure(session).has_value());
+    EXPECT_EQ(transport.send_plans.back().ttl, uint8_t{16});
+}
+
+// The plan a transport is asked to open: the destination, its marking and tag, the format, payload type and grid.
+TEST(aes67_sender, a_send_plan_carries_the_destination_format_and_grid)
+{
+    LoopTransport transport;
+    PatternSource source{6};
+    Sender sender{STEREO_L24, source.provider(), transport, "Test"};
+    sender.set_dscp(46);
+    sender.set_packet_phase(30);
+    EXPECT_TRUE(sender.set_vlan(statusbar::ieee::VlanTag{100, false, 5}));
+    EXPECT_TRUE(sender.configure(Destination{.address = IPv4Address{239, 69, 1, 2}, .port = 5006, .payload_type = 99, .ttl = 16}));
+    EXPECT_EQ(transport.send_plans.size(), size_t{1});
+    auto const& plan = transport.send_plans.back();
+    EXPECT_TRUE(plan.destination == (Endpoint{.address = IPv4Address{239, 69, 1, 2}, .port = 5006}));
+    EXPECT_TRUE((plan.ttl == 16) && (plan.dscp == 46) && plan.vlan.has_value() && (plan.vlan->get_vid() == 100));
+    EXPECT_TRUE((plan.format == STEREO_L24) && (plan.payload_type == 99) && (plan.phase == 30));
+    EXPECT_TRUE(
+        plan ==
+        (SendPlan{
+            .destination = {.address = IPv4Address{239, 69, 1, 2}, .port = 5006},
+            .ttl = 16,
+            .dscp = 46,
+            .vlan = statusbar::ieee::VlanTag{100, false, 5},
+            .format = STEREO_L24,
+            .payload_type = 99,
+            .phase = 30,
+        }));
+    EXPECT_TRUE(transport.vlan.has_value());  // the default open_send_stream(): open_send() with the tag
+}
+
+// A send plan names the grandmaster the sender's ts-refclk names when it opens (none while it is not known), and a
+// receiver of the SDP it announces plans the same one: for IEEE 1588 in a domain, and for IEEE 802.1AS, traceable.
+TEST(aes67_sender, a_send_plan_names_the_grandmaster_its_receivers_plan)
+{
+    LoopTransport transport;
+    PatternSource source{6};
+    Sender sender{STEREO_L24, source.provider(), transport, "Test"};
+    EXPECT_TRUE(sender.configure(GROUP));
+    EXPECT_FALSE(transport.send_plans.back().grandmaster.has_value());
+    for (Grandmaster const grandmaster :
+         {Grandmaster{.identity = GRANDMASTER.identity, .domain = 5},
+          Grandmaster{
+              .identity = GRANDMASTER.identity, .domain = 0, .version = padl::sdp::PtpVersion::ieee802_1as, .traceable = true}}) {
+        sender.set_grandmaster(grandmaster);
+        EXPECT_TRUE(sender.configure(GROUP));
+        EXPECT_TRUE(transport.send_plans.back().grandmaster == std::optional{grandmaster});
+        auto const announced = padl::sdp::parse(padl::sdp::to_string(*sender.session()));
+        Receiver receiver{STEREO_L24, {}, transport};
+        EXPECT_TRUE(announced && receiver.configure(*announced).has_value());
+        EXPECT_TRUE(transport.receive_plans.back().grandmaster == std::optional{grandmaster});
+    }
+}
+
+// The SendState an RTCP session reads is the packet path's, one engine step behind (the port sends after the tick that
+// writes): a run's first tick publishes its first packet as not yet sent, never the port's run before, and a pause
+// publishes nothing sending on both paths.
+TEST(aes67_sender, a_frame_port_publishes_the_send_state_the_packet_path_does)
+{
+    TwoSenders senders;
+    EXPECT_TRUE(senders.configure(GROUP));
+    uint64_t const base = 48'000ULL * 1'000'000;
+    std::vector<SendState> packet;
+    std::vector<SendState> frame;
+    auto run = [&](uint64_t const from, uint64_t const to) {
+        for (uint64_t now = from; now < to; now += 6) {
+            senders.tick(now);
+            packet.push_back(senders.packet.send_state());
+            frame.push_back(senders.frame.send_state());
+        }
+    };
+    run(base + 53, base + 1000);
+    senders.packet.pause();
+    senders.frame.pause();
+    packet.push_back(senders.packet.send_state());
+    frame.push_back(senders.frame.send_state());
+    run(base + 2000, base + 3000);
+    size_t fresh_runs = 0;
+    size_t followed = 0;
+    for (size_t t = 0; t < frame.size(); ++t) {
+        auto const& b = frame[t];
+        SendState const before = t > 0 ? packet[t - 1] : SendState{};
+        if (b.ssrc == 0) {
+            EXPECT_TRUE((b == SendState{}) && (packet[t] == SendState{}));  // paused
+        } else if ((before.ssrc == 0) || (before.first_index != packet[t].first_index)) {
+            EXPECT_TRUE(
+                b == (SendState{.ssrc = b.ssrc, .first_index = packet[t].first_index, .next_index = packet[t].first_index}));
+            ++fresh_runs;
+        } else {
+            EXPECT_TRUE((b.packets == before.packets) && (b.octets == before.octets) && (b.sent == before.sent));
+            EXPECT_TRUE((b.first_index == before.first_index) && (b.next_index == before.next_index));
+            ++followed;
+        }
+    }
+    EXPECT_EQ(fresh_runs, size_t{2});
+    EXPECT_TRUE(followed > 300);
+    EXPECT_EQ(frame.back().ssrc, senders.frame.ssrc());
+}
+
+// A report hold that ends before its run's first packet: the packet path starts from the newest due packet, and the
+// frame port's run, given the held one, is restarted there, so nothing counted as sent is left unsent.
+TEST(aes67_sender, a_report_hold_ended_before_its_packet_restarts_the_frame_port_run)
+{
+    TwoSenders senders;
+    EXPECT_TRUE(senders.configure(GROUP));
+    uint64_t const base = 48'000ULL * 1'000'000;
+    {
+        auto const packet_hold = senders.packet.hold_reports();
+        auto const frame_hold = senders.frame.hold_reports();
+        senders.tick(base + 53);
+        senders.tick(base + 59);
+    }
+    senders.tick(base + 65);  // the restart: the port's progress is still the held run's, under the same SSRC
+    auto const restarted = senders.frame.send_state();
+    EXPECT_TRUE((restarted.next_index == restarted.first_index) && (restarted.packets == 0) && (!restarted.sent));
+    EXPECT_EQ(restarted.first_index, senders.packet.send_state().first_index);
+    for (uint64_t now = base + 71; now < (base + 3000); now += 6) {
+        senders.tick(now);
+    }
+    auto const& tx = *senders.frames.frame_tx;
+    auto const first = padl::rtp::parse_rtp(senders.packets.queue.at(0).bytes);
+    EXPECT_EQ(tx.runs.size(), size_t{2});
+    EXPECT_EQ(tx.stops, size_t{1});
+    EXPECT_TRUE(first && (tx.runs.size() == 2) && (static_cast<uint32_t>(tx.runs[1].first_index) == first->header.timestamp.get()));
+    senders.expect_same_packets();
+    EXPECT_TRUE(senders.packet.counters() == senders.frame.counters());
+    EXPECT_EQ(senders.frame.send_state().first_index, senders.packet.send_state().first_index);
+    EXPECT_EQ(tx.lost, uint64_t{0});
+}
+
+// A sender's frame port is its open port as a frame port, none for a packet port; by default it gathers nothing from
+// other ports: an empty route set is accepted, any other refused and nothing changes.
+TEST(aes67_sender, the_frame_port_gathers_only_what_is_written_by_default)
+{
+    LoopTransport transport;
+    PatternSource source{6};
+    Sender packets{STEREO_L24, source.provider(), transport, "Test"};
+    EXPECT_TRUE(packets.configure(GROUP));
+    EXPECT_TRUE(packets.frame_port() == nullptr);
+    transport.frame_ports = true;
+    Sender frames{STEREO_L24, source.provider(), transport, "Test"};
+    EXPECT_TRUE(frames.configure(GROUP));
+    EXPECT_TRUE((frames.frame_port() != nullptr) && (frames.frame_port() == transport.frame_tx));
+    EXPECT_TRUE(frames.frame_port()->gather_from({}).has_value());
+    std::array const routes{FrameRoute{.source = {.device = 1, .buffer = 2}, .count = 2}};
+    auto const refused = frames.frame_port()->gather_from(routes);
+    EXPECT_TRUE((!refused) && (refused.error() == std::errc::operation_not_supported));
+}
+
+// What a frame port found missing in its run (SendProgress::lost) is counted lost once, as it grows; a reading behind
+// the last counts nothing, and a new run's count starts from its own zero
+TEST(aes67_sender, a_frame_ports_missing_frames_are_counted_lost)
+{
+    LoopTransport transport;
+    transport.frame_ports = true;
+    PatternSource source{6};
+    Sender sender{STEREO_L24, source.provider(), transport, "Test"};
+    sender.set_send_offset(0);
+    EXPECT_TRUE(sender.configure(GROUP));
+    uint64_t const base = 48'000ULL * 1'000'000;
+    sender.tick(base + 47, 0);
+    transport.frame_tx->send_due(base + 47);
+    EXPECT_EQ(sender.counters().lost, uint64_t{0});
+    transport.frame_lost = 12;
+    sender.tick(base + 95, 0);
+    EXPECT_EQ(sender.counters().lost, uint64_t{12});
+    sender.tick(base + 143, 0);  // the same reading: nothing more
+    EXPECT_EQ(sender.counters().lost, uint64_t{12});
+    transport.frame_lost = 6;  // behind the last
+    sender.tick(base + 191, 0);
+    EXPECT_EQ(sender.counters().lost, uint64_t{12});
+    transport.frame_lost = 18;
+    sender.tick(base + 239, 0);
+    EXPECT_EQ(sender.counters().lost, uint64_t{18});
+}
+
+// The sender's gather_from() reaches its open port, a packet port or a frame port, each by its own default; with none
+// open, only an empty route set is accepted.
+TEST(aes67_sender, gather_from_reaches_the_open_port_packet_or_frame)
+{
+    LoopTransport transport;
+    PatternSource source{6};
+    std::array const routes{FrameRoute{.source = {.device = 1, .buffer = 2}, .count = 2}};
+    Sender sender{STEREO_L24, source.provider(), transport, "Test"};
+    EXPECT_TRUE(sender.gather_from({}).has_value());
+    auto const closed = sender.gather_from(routes);
+    EXPECT_TRUE((!closed) && (closed.error() == std::errc::not_connected));
+    EXPECT_TRUE(sender.configure(GROUP));
+    auto const refused = sender.gather_from(routes);
+    EXPECT_TRUE((!refused) && (refused.error() == std::errc::operation_not_supported));
+    transport.packet_gather = true;
+    EXPECT_TRUE(sender.gather_from(routes).has_value());
+    EXPECT_TRUE((transport.gathered.size() == 1) && (transport.gathered.front() == routes.front()));
+    transport.frame_ports = true;
+    Sender frames{STEREO_L24, source.provider(), transport, "Test"};
+    EXPECT_TRUE(frames.configure(GROUP));
+    auto const frame_refused = frames.gather_from(routes);
+    EXPECT_TRUE((!frame_refused) && (frame_refused.error() == std::errc::operation_not_supported));
+}
+
+// A packet port that gathers from elsewhere: what it found missing in its run (SendProgress::lost) is counted lost once,
+// as a frame port's is; before it gathers, its progress is not read.
+TEST(aes67_sender, a_gathering_packet_ports_missing_frames_are_counted_lost)
+{
+    LoopTransport transport;
+    transport.packet_gather = true;
+    PatternSource source{6};
+    Sender sender{STEREO_L24, source.provider(), transport, "Test"};
+    sender.set_send_offset(0);
+    EXPECT_TRUE(sender.configure(GROUP));
+    uint64_t const base = 48'000ULL * 1'000'000;
+    transport.frame_lost = 12;
+    sender.tick(base + 47, 0);
+    EXPECT_EQ(sender.counters().lost, uint64_t{0});  // not gathering: its progress not read
+    std::array const routes{FrameRoute{.source = {.device = 1, .buffer = 2}, .count = 2}};
+    EXPECT_TRUE(sender.gather_from(routes).has_value());
+    sender.tick(base + 95, 0);
+    EXPECT_EQ(sender.counters().lost, uint64_t{12});
+    sender.tick(base + 143, 0);  // the same reading: nothing more
+    EXPECT_EQ(sender.counters().lost, uint64_t{12});
+    transport.frame_lost = 18;
+    sender.tick(base + 191, 0);
+    EXPECT_EQ(sender.counters().lost, uint64_t{18});
+    EXPECT_EQ(sender.lost_elsewhere(), uint64_t{18});  // all of it the port's
+    sender.reset_counters();
+    EXPECT_TRUE((sender.counters().lost == 0) && (sender.lost_elsewhere() == 0));
+}
+
+// A packet port is told the send offset when its sender opens it, and again only when it changes
+TEST(aes67_sender, a_packet_port_is_told_each_send_offset_once)
+{
+    LoopTransport transport;
+    PatternSource source{6};
+    Sender sender{STEREO_L24, source.provider(), transport, "Test"};
+    sender.set_send_offset(6);
+    EXPECT_TRUE(sender.configure(GROUP));
+    uint64_t const base = 48'000ULL * 1'000'000;
+    sender.tick(base + 47, 0);
+    sender.tick(base + 95, 0);
+    EXPECT_TRUE(transport.send_offsets == std::vector<uint32_t>({6}));
+    sender.set_send_offset(48);
+    sender.tick(base + 191, 0);
+    sender.tick(base + 239, 0);
+    EXPECT_TRUE(transport.send_offsets == std::vector<uint32_t>({6, 48}));
+    EXPECT_EQ(transport.send_offset_steppings, uint32_t{0});  // no step (the default): at once, never stepping
+}
+
+// A port is told its sender's send offset when the sender opens it, before any tick, and a change at the next tick
+// though no packet is due: what asks the port meanwhile reads the sender's, never a guess
+TEST(aes67_sender, a_port_is_told_the_send_offset_when_opened_and_after_a_change_with_nothing_due)
+{
+    LoopTransport transport;
+    PatternSource source{6};
+    Sender sender{STEREO_L24, source.provider(), transport, "Test"};
+    sender.set_send_offset(72);
+    EXPECT_TRUE(sender.configure(GROUP));
+    EXPECT_TRUE(transport.send_offsets == std::vector<uint32_t>({72}));
+    sender.set_send_offset(144);
+    sender.tick(100, 0);  // [0, 48) is due at 191
+    EXPECT_TRUE(transport.queue.empty() && (transport.send_offsets == std::vector<uint32_t>({72, 144})));
+}
+
+// With a step, a running sender's packets reach a new send offset a step a tick, each packet sent once; its port is told
+// they are stepping at the first step and the new one only at the tick they settle there; not running, at once
+TEST(aes67_sender, a_stepped_send_offset_is_reached_a_step_a_tick_and_told_once)
+{
+    LoopTransport transport;
+    PatternSource source{6};
+    Sender sender{STEREO_L24, source.provider(), transport, "Test"};
+    sender.set_send_offset_step(6);
+    sender.set_send_offset(48);
+    EXPECT_TRUE(sender.configure(GROUP));
+    uint64_t index = 48'000ULL * 1'000'000;
+    sender.tick(index, 0);
+    EXPECT_EQ(sender.send_offset_now(), uint32_t{48});  // not running yet: at once
+    for (int i = 0; i < 16; ++i) {
+        sender.tick(index += 6, 0);
+    }
+    EXPECT_TRUE(sender.state() == State::running);
+    EXPECT_EQ(transport.send_offset_steppings, uint32_t{0});
+    sender.set_send_offset(72);
+    std::vector<uint32_t> steps;
+    std::vector<size_t> told;
+    for (int i = 0; i < 64; ++i) {
+        sender.tick(index += 6, 0);
+        steps.push_back(sender.send_offset_now());
+        told.push_back(transport.send_offsets.size());
+    }
+    EXPECT_TRUE(std::ranges::equal(std::span{steps}.first(5), std::array<uint32_t, 5>{54, 60, 66, 72, 72}));
+    EXPECT_TRUE(std::ranges::equal(std::span{told}.first(5), std::array<size_t, 5>{1, 1, 1, 2, 2}));  // 72 once settled
+    EXPECT_TRUE((transport.send_offsets == std::vector<uint32_t>({48, 72})) && (transport.send_offset_steppings == 1));
+    bool consecutive = transport.queue.size() > 8;
+    for (size_t k = 1; k < transport.queue.size(); ++k) {
+        auto const a = padl::rtp::parse_rtp(transport.queue[k - 1].bytes);
+        auto const b = padl::rtp::parse_rtp(transport.queue[k].bytes);
+        consecutive = consecutive && a && b && ((b->header.timestamp.get() - a->header.timestamp.get()) == 48);
+    }
+    EXPECT_TRUE(consecutive);
+}
+
+// SMPTE ST 2022-7 Clause 6: two senders of one stream with one fixed SSRC, started at different times and on different
+// transports, send byte-identical packets, numbered from the index across a skip and a pause.
+TEST(aes67_sender_fixed_ssrc, two_senders_send_identical_packets)
+{
+    LoopTransport red;
+    LoopTransport blue;
+    PatternSource red_source{6};
+    PatternSource blue_source{6};
+    Sender primary{STEREO_L24, red_source.provider(), red, "Test"};
+    Sender secondary{STEREO_L24, blue_source.provider(), blue, "Test"};
+    for (auto* sender : {&primary, &secondary}) {
+        EXPECT_TRUE(sender->set_fixed_ssrc(Sender::stable_ssrc("plant/AES67Output@1")).has_value());
+        sender->set_packet_phase(18);
+        EXPECT_TRUE(sender->configure(GROUP));
+    }
+    uint64_t const base = (48'000ULL * 1'000'000) + 7;
+    for (uint64_t now = base; now < (base + 4800); now += 6) {
+        primary.tick(now, 0);
+        if (now > (base + 1000)) {
+            secondary.tick(now, 0);  // joins later
+        }
+    }
+    primary.pause();
+    secondary.tick(base + 4800 + (20 * uint64_t{FPP}), 0);  // a skip on one, a pause on the other
+    primary.tick(base + 4800 + (20 * uint64_t{FPP}), 0);
+    EXPECT_EQ(primary.ssrc(), secondary.ssrc());
+    size_t matched = 0;
+    for (auto const& packet : blue.queue) {
+        auto const same = std::ranges::find_if(red.queue, [&](auto const& p) { return p.bytes == packet.bytes; });
+        matched += same != red.queue.end() ? 1 : 0;
+    }
+    EXPECT_EQ(matched, blue.queue.size());
+    for (size_t i = 1; i < red.queue.size(); ++i) {  // across the skip too, the sequence moves as the index does
+        auto const a = padl::rtp::parse_rtp(red.queue[i - 1].bytes);
+        auto const b = padl::rtp::parse_rtp(red.queue[i].bytes);
+        uint32_t const frames = b->header.timestamp.get() - a->header.timestamp.get();
+        EXPECT_EQ(static_cast<uint16_t>(b->header.sequence.get() - a->header.sequence.get()), static_cast<uint16_t>(frames / FPP));
+    }
+}
+
+TEST(aes67_sender_fixed_ssrc, a_frame_ports_run_is_numbered_as_the_packet_path_across_a_skip)
+{
+    TwoSenders senders{0, 18};
+    EXPECT_TRUE(senders.packet.set_fixed_ssrc(77).has_value() && senders.frame.set_fixed_ssrc(77).has_value());
+    EXPECT_TRUE(senders.configure(GROUP));
+    uint64_t const base = (48'000ULL * 1'000'000) + 7;
+    for (uint64_t now = base; now < (base + 3000); now += 6) {
+        senders.tick(now);
+    }
+    senders.tick(base + 3000 + (20 * uint64_t{FPP}));  // a stall: both skip ahead
+    for (uint64_t now = base + 3006 + (20 * uint64_t{FPP}); now < (base + 6000); now += 6) {
+        senders.tick(now);
+    }
+    EXPECT_EQ(senders.packets.queue.size(), senders.frames.queue.size());
+    for (size_t i = 0; i < std::min(senders.packets.queue.size(), senders.frames.queue.size()); ++i) {
+        EXPECT_TRUE(senders.packets.queue[i].bytes == senders.frames.queue[i].bytes);  // header and payload alike
+    }
+    EXPECT_TRUE((!senders.frames.frame_tx->runs.empty()) && senders.frames.frame_tx->runs[0].index_numbered);
+}
+
+TEST(aes67_sender_fixed_ssrc, it_is_set_before_configure_kept_by_a_pause_and_carried_over)
+{
+    LoopTransport transport;
+    PatternSource source{6};
+    Sender sender{STEREO_L24, source.provider(), transport, "Test"};
+    EXPECT_FALSE(sender.fixed_ssrc().has_value());
+    EXPECT_TRUE(sender.set_fixed_ssrc(5).has_value());
+    Sender next{STEREO_L24, source.provider(), transport, "Test"};
+    next.continue_from(sender);
+    EXPECT_TRUE(next.configure(GROUP));
+    EXPECT_EQ(next.ssrc(), uint32_t{5});
+    auto const refused = next.set_fixed_ssrc(6);  // configured: the run's SSRC and numbering would change apart
+    EXPECT_TRUE((!refused) && (refused.error() == make_error_code(Aes67Error::configured)) && (next.fixed_ssrc() == 5U));
+    next.pause();
+    next.tick(48'000ULL * 1'000'000, 0);
+    EXPECT_EQ(next.ssrc(), uint32_t{5});
+    EXPECT_EQ(Sender::stable_ssrc("plant/AES67Output@1"), Sender::stable_ssrc("plant/AES67Output@1"));
+    EXPECT_NE(Sender::stable_ssrc("plant/AES67Output@1"), Sender::stable_ssrc("plant/AES67Output@2"));
+    EXPECT_NE(Sender::stable_ssrc(""), uint32_t{0});
+}
+
+// SMPTE ST 2022-7: a packet lacking frames is withheld, never silence; its sequence number spent, the next packet sent
+TEST(aes67_sender_withhold, a_packet_lacking_frames_is_withheld_and_its_number_spent)
+{
+    LoopTransport transport;
+    PatternSource source{6};
+    Sender sender{STEREO_L24, source.provider(), transport, "Test"};
+    sender.set_send_offset(0);
+    EXPECT_TRUE(sender.set_fixed_ssrc(9).has_value());
+    sender.set_withhold_missing(true);
+    EXPECT_TRUE(sender.configure(Destination{.address = IPv4Address{239, 69, 1, 2}, .port = 5004}));
+    uint64_t const base = 4800 * 48;
+    sender.tick(base - 1, 0);  // [base - 48, base)
+    source.refuse_index = base;
+    sender.tick(base + 47, 0);  // [base, base + 48) lacks frames: withheld
+    source.refuse_index = UINT64_MAX;
+    sender.tick(base + 95, 0);  // [base + 48, base + 96)
+    EXPECT_EQ(transport.queue.size(), size_t{2});
+    auto const before = padl::rtp::parse_rtp(transport.queue[0].bytes);
+    auto const after = padl::rtp::parse_rtp(transport.queue[1].bytes);
+    EXPECT_TRUE(before && after && (static_cast<uint16_t>(after->header.sequence.get() - before->header.sequence.get()) == 2));
+    EXPECT_TRUE(after && (after->header.timestamp.get() == static_cast<uint32_t>(base + 48)));
+    EXPECT_TRUE(after && std::ranges::any_of(after->payload, [](uint8_t const b) { return b != 0; }));
+    EXPECT_EQ(sender.counters().withheld, uint64_t{1});
+    EXPECT_EQ(sender.counters().lost, uint64_t{48});
+    EXPECT_EQ(sender.counters().dropped, uint64_t{0});
+    EXPECT_EQ(sender.counters().packets, uint64_t{2});
+}
+
+// A packet the transport had no TX buffer for is dropped, not withheld, though its frames were missing too
+TEST(aes67_sender_withhold, a_packet_without_a_tx_buffer_is_dropped_even_lacking_frames)
+{
+    LoopTransport transport;
+    PatternSource source{6};
+    Sender sender{STEREO_L24, source.provider(), transport, "Test"};
+    sender.set_send_offset(0);
+    sender.set_withhold_missing(true);
+    EXPECT_TRUE(sender.configure(Destination{.address = IPv4Address{239, 69, 1, 2}, .port = 5004}));
+    uint64_t const base = uint64_t{4800} * 48;
+    sender.tick(base - 1, 0);  // [base - 48, base)
+    transport.refuse = true;
+    source.refuse_index = base;
+    sender.tick(base + 47, 0);  // [base, base + 48): no buffer, and lacking frames
+    EXPECT_EQ(transport.queue.size(), size_t{1});
+    EXPECT_EQ(sender.counters().dropped, uint64_t{1});
+    EXPECT_EQ(sender.counters().withheld, uint64_t{0});
+    EXPECT_EQ(sender.counters().lost, uint64_t{48});
 }
 
 TEST_MAIN(padl_aes67, aes67_sender_test)

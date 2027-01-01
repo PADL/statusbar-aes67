@@ -19,7 +19,7 @@ namespace {
 void require_inside(std::span<uint8_t const> const input, void const* const data, size_t const size)
 {
     auto const* const p = static_cast<uint8_t const*>(data);
-    if (size != 0 && (p < input.data() || p + size > input.data() + input.size())) {
+    if ((size != 0) && ((p < input.data()) || ((p + size) > (input.data() + input.size())))) {
         std::abort();
     }
 }

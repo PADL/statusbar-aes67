@@ -8,19 +8,17 @@
 /// index. configure() and clear() make and close sockets, off the real-time thread; drain() and the
 /// accessors are real-time safe.
 
+#include "padl/aes67/aes67_depacketizer.hpp"
 #include "padl/aes67/aes67_stream.hpp"
 #include "padl/aes67/aes67_transport.hpp"
 #include "padl/rtp/rtp_header.hpp"
-#include "padl/rtp/rtp_sequence.hpp"
 #include "padl/sdp/sdp_session.hpp"
 #include "statusbar/itc/itc_seqlock_value.hpp"
 #include "statusbar/status/status.hpp"
 
 #include <array>
 #include <atomic>
-#include <bitset>
 #include <cstdint>
-#include <expected>
 #include <memory>
 #include <optional>
 #include <system_error>
@@ -34,6 +32,17 @@ namespace padl::aes67 {
     sdp::Session const& session, sdp::Media const& media, sdp::Connection const& connection, Transport const& transport)
     -> statusbar::StatusValue<Endpoint>;
 
+/// The plan of a receiver of `format` for `media` on `connection` over `transport`, `sender_clock` or direct
+/// (Receiver::set_sender_clock()): where receive_endpoint() says, joined and filtered by the SDP's source filter
+/// (RFC 4570) or an offer's sender, on the grandmaster its ts-refclk names. Fails as receive_endpoint().
+[[nodiscard]] auto receive_plan(
+    sdp::Session const& session,
+    sdp::Media const& media,
+    sdp::Connection const& connection,
+    StreamFormat const& format,
+    bool sender_clock,
+    Transport const& transport) -> statusbar::StatusValue<ReceivePlan>;
+
 class Receiver
 {
   public:
@@ -46,8 +55,8 @@ class Receiver
 
     /// Accept only `mediaclk:sender` streams (true; others fail not_sender_clocked) instead of only
     /// `direct` ones (false, the default; others fail not_ptp_locked). Call before configure().
-    void set_sender_clock(bool const sender) noexcept { sender_clock_ = sender; }
-    [[nodiscard]] auto sender_clock() const noexcept -> bool { return sender_clock_; }
+    void set_sender_clock(bool const sender) noexcept { depacketizer_.set_sender_clock(sender); }
+    [[nodiscard]] auto sender_clock() const noexcept -> bool { return depacketizer_.sender_clock(); }
 
     /// Receive the stream `session.media[media_index]`, replacing any before. A direct stream's offset
     /// is the SDP's; a sender-clocked stream has none until set_offset().
@@ -68,20 +77,38 @@ class Receiver
     void clear() noexcept;
 
     /// Read what has arrived and hand it on, with indices about `now_index`
-    /// (the media clock's index at the current PTP time), behind the due-tick gate.
+    /// (the media clock's index at the current PTP time), behind the due-tick gate; from a frame port
+    /// (ReceivePort::frames()), the frames it placed.
     void drain(uint64_t now_index) noexcept;
+    /// Read what has arrived and drop it, neither handed on nor counted, the sequence restarted (the source kept) when
+    /// anything was: for a tick that cannot place frames (no PTP), so what queued meanwhile is not placed stale and the
+    /// gap after it is not counted lost. A port error is noted as by drain(). Up to MAX_BATCHES batches a call; a frame
+    /// port is not read. Real-time safe.
+    void discard_arrived() noexcept;
 
     [[nodiscard]] auto format() const noexcept -> StreamFormat const& { return format_; }
     [[nodiscard]] auto state() const noexcept -> State { return state_; }
-    [[nodiscard]] auto counters() const noexcept -> Counters const& { return counters_; }
+    [[nodiscard]] auto counters() const noexcept -> Counters const&
+    {
+        return depacketizer_.counters();  // a frame port's, as of the last drain
+    }
     /// Every counter to zero; the stream, its source and sequence go on. The draining thread.
-    void reset_counters() noexcept { counters_ = {}; }
+    void reset_counters() noexcept
+    {
+        depacketizer_.reset_counters();
+        if (frames_ != nullptr) {
+            frames_->reset_counters();
+        }
+    }
     /// Why the transport refused the last configure(), or (since the last drain()) why its port cannot
     /// receive (ReceivePort::error()), for State::error.
     [[nodiscard]] auto error() const noexcept -> std::error_code { return error_; }
     [[nodiscard]] auto configured() const noexcept -> bool { return port_ != nullptr; }
+    /// The open port as a frame port (ReceivePort::frames()), or nullptr: a packet port, or none; valid from
+    /// configure() until clear(). The thread that configures the receiver.
+    [[nodiscard]] auto frame_port() const noexcept -> FrameReceive const* { return frames_; }
     /// The SSRC learnt from the stream's first packet.
-    [[nodiscard]] auto ssrc() const noexcept -> std::optional<uint32_t> { return ssrc_; }
+    [[nodiscard]] auto ssrc() const noexcept -> std::optional<uint32_t>;
 
     /// Where this stream's RTCP goes and arrives (the SDP's a=rtcp, else port + 1), marked `dscp`:
     /// the DSCP this host would send a similar stream with (AES67-2023 Clause 6.2). Fails
@@ -95,32 +122,22 @@ class Receiver
 
     /// `offset` is offset_ as loaded: a packet is placed only when OFFSET_SET is in it.
     void accept(Datagram const& datagram, uint64_t now_index, uint64_t offset) noexcept;
-    /// Account a validated packet's place in the sequence; false to drop it.
-    auto place(uint16_t sequence, uint32_t frames) noexcept -> bool;
+    /// Forgets the stream's source and sequence, and opens the due-tick gate.
     void reset_stream() noexcept;
-    /// Forgets the sequence and its reorder window: the next packet starts them afresh, counting nothing lost.
-    void restart_sequence() noexcept;
-    /// From configure(), the media validated: open the port where receive_endpoint() says and set the stream up from
-    /// the SDP; on failure State::error and error().
+    /// From configure(), the media validated: open the port receive_plan() plans and set the stream up from the SDP; on
+    /// failure State::error and error().
     [[nodiscard]] auto open_stream(sdp::Session const& session, sdp::Media const& media, sdp::Connection const& connection)
         -> statusbar::Status;
-    /// The stream's payload type, packet size, offset, source filter and RTCP endpoints, from the SDP, received at
-    /// `endpoint`.
+    /// The plan's payload type, packet size, offset and source filter, the filter published as ReceiveState::source
+    /// until a source is learnt; and the RTCP endpoints from the SDP.
     void apply_media(
-        sdp::Session const& session, sdp::Media const& media, sdp::Connection const& connection, Endpoint const& endpoint);
-    /// The source filter (RFC 4570, or an offer's sender), published as ReceiveState::source until a source is learnt.
-    void set_source_filter(
-        sdp::Session const& session, sdp::Media const& media, sdp::Connection const& connection, Endpoint const& endpoint);
-    /// clear(), then open the transport for `destination`, joined for `source` alone when it is a source-specific
-    /// group (RFC 4607) and a source is given; on failure State::error and error().
-    [[nodiscard]] auto reopen(Endpoint const& destination, std::optional<statusbar::ip::IPv4Address> const& source)
-        -> statusbar::Status;
+        sdp::Session const& session, sdp::Media const& media, sdp::Connection const& connection, ReceivePlan const& plan);
+    /// clear(), then open the transport for `plan` (Transport::open_receive_stream()); on failure State::error and error().
+    [[nodiscard]] auto reopen(ReceivePlan const& plan) -> statusbar::Status;
     /// State::error with `error`, returned.
     [[nodiscard]] auto refused(std::error_code error) noexcept -> statusbar::Status;
     /// Adopts the port reopen() opened, or records why it did not open as State::error and error().
     [[nodiscard]] auto adopt(statusbar::StatusValue<std::unique_ptr<ReceivePort>> port) -> statusbar::Status;
-    /// offset_'s value for a stream with `clock`: a direct clock's offset, flagged set; 0 when sender-clocked.
-    [[nodiscard]] auto initial_offset(std::optional<sdp::MediaClock> const& clock) const noexcept -> uint64_t;
     /// From configure(): the RTCP endpoints, or why there are none.
     void set_rtcp(
         sdp::Session const& session, sdp::Media const& media, sdp::Connection const& connection, Endpoint const& endpoint);
@@ -131,60 +148,46 @@ class Receiver
         -> statusbar::StatusValue<RtcpOptions>;
     /// State::error while the port reports one (ReceivePort::error()), ready again once it does not.
     void notify_port_error() noexcept;
+    /// Whether the due-tick gate (UDP) is closed at `now_index`: no packet can be there yet, and the clock did not step
+    /// back past the gate's horizon.
+    [[nodiscard]] auto gate_closed(uint64_t now_index) const noexcept -> bool;
+    /// drain() from a frame port: the offset passed on, its frames handed on, its state published.
+    void drain_frames(uint64_t now_index) noexcept;
+    /// Applies what a frame port's drain did: its counters adopted for counters(), its offset forgotten, the state running.
+    void apply_drain(FrameDrain const& drained) noexcept;
+    /// Passes a changed offset on to the frame port.
+    void follow_offset() noexcept;
+    /// Forgets the offset, as the frame port did for a sender-clocked stream's new source.
+    void forget_offset() noexcept;
     /// Receives and accepts up to MAX_BATCHES batches; true when every batch came back full (more may wait).
     [[nodiscard]] auto receive_batches(uint64_t now_index) noexcept -> bool;
-    /// Sets the due-tick gate after a drain: open after a backlog, else a tick before the next packet is due.
+    /// Reads up to MAX_BATCHES batches into batch_, `per_batch(n)` after each; true when every batch came back full.
+    template <class PerBatch>
+    [[nodiscard]] auto read_batches(PerBatch const& per_batch) noexcept -> bool;
+    /// Sets the due-tick gate after a drain: open after a backlog or a new source, else a tick before the next packet is due.
     void set_gate(uint64_t now_index, bool backlog) noexcept;
-    /// Counts a refused packet: dropped, and its reason.
-    void drop(DropReason reason) noexcept;
-    /// The packet's frames when it is this stream's, from its source and in sequence; else why not.
-    [[nodiscard]] auto admit(rtp::RtpPacket const& packet, statusbar::ip::IPv4Address const& source, uint64_t now_index) noexcept
-        -> std::expected<uint32_t, DropReason>;
-    /// Why the packet's payload type, size or source is not this stream's; nullopt when it is.
-    [[nodiscard]] auto check_payload(rtp::RtpPacket const& packet, statusbar::ip::IPv4Address const& source) const noexcept
-        -> std::optional<DropReason>;
-    /// Learns the SSRC and its address, or adopts a new pair after the learnt source fell silent: the frames since the
-    /// source's last packet (0 for a new one, or after a clock step back); else why the packet is dropped.
-    [[nodiscard]] auto admit_source(uint32_t ssrc, statusbar::ip::IPv4Address const& source, uint64_t now_index) noexcept
-        -> std::expected<uint64_t, DropReason>;
-    /// Validates the sequence number (RFC 3550 Appendix A.1) and places it, the sequence restarted first after a silence
-    /// of `silent` frames past RtpSequence::MAX_DROPOUT packets; false to drop the packet.
-    [[nodiscard]] auto admit_sequence(uint16_t sequence, uint32_t frames, uint64_t silent) noexcept -> bool;
-    /// Notes an accepted packet's arrival: the interarrival jitter (RFC 3550 Appendix A.8) and its timestamp.
+    /// Counts a packet the depacketizer refused, forgetting the offset when it adopted a sender-clocked stream's new
+    /// source (no_offset).
+    void refuse(DropReason reason) noexcept;
+    /// Notes an admitted packet's arrival (Depacketizer::notify_arrival()) for this drain.
     void notify_arrival(uint32_t timestamp, uint64_t now_index) noexcept;
     /// Hands a placed packet to the handler at its sample index and counts it.
     void deliver(rtp::RtpPacket const& packet, uint32_t frames, uint64_t offset, uint64_t now_index) noexcept;
-    /// Restarts the reorder window at `sequence`.
-    void start_window(uint16_t sequence) noexcept;
-    /// Moves the window `ahead` to `sequence`, counting the packets skipped as lost.
-    void advance_window(uint16_t sequence, uint16_t ahead, uint32_t frames) noexcept;
-    /// Marks a late packet `behind` the newest; false for a duplicate.
-    [[nodiscard]] auto mark_late(uint16_t behind, uint32_t frames) noexcept -> bool;
 
     StreamFormat format_;
     FrameHandler handler_;
     Transport& transport_;
     std::unique_ptr<ReceivePort> port_;
+    FrameReceive* frames_{nullptr};  ///< port_ as a frame port, or nullptr
     /// receive_batches()' datagrams, built once rather than value-initialised on every drain.
     std::array<Datagram, BATCH> batch_{};
 
     std::atomic<uint64_t> offset_{0};  ///< OFFSET_SET | offset, or 0 for none yet
-    uint8_t payload_type_{0};
-    uint32_t max_frames_{0};
-    bool sender_clock_{false};
-    std::optional<statusbar::ip::IPv4Address> source_filter_;
+    uint64_t port_offset_{0};          ///< offset_ as the frame port was last given it (draining thread)
     std::optional<RtcpOptions> rtcp_;  ///< from configure(), without the DSCP
     std::error_code rtcp_error_;       ///< why there is none
 
-    std::optional<uint32_t> ssrc_;
-    statusbar::ip::IPv4Address source_;  ///< the address ssrc_ was learnt from
-    uint64_t last_index_{0};             ///< now_index when the learnt source last sent a packet accepted
-    rtp::RtpSequence sequence_;
-    bool have_max_{false};
-    uint16_t max_seq_{0};
-    /// Bit i: max_seq_ - i received, for i up to RtpSequence::MAX_MISORDER.
-    std::bitset<128> window_;
-    Counters counters_;
+    Depacketizer depacketizer_;
     State state_{State::idle};
     std::error_code error_;
 
@@ -200,13 +203,6 @@ class Receiver
         bool accepted{false};       ///< a packet of the learnt source was accepted
     };
     DrainState this_drain_{};
-
-    // RFC 3550 Appendix A.8 interarrival jitter, and what drain() publishes.
-    uint32_t jitter_x16_{0};
-    uint32_t last_transit_{0};
-    uint64_t last_arrival_index_{0};
-    bool have_transit_{false};
-    uint32_t last_rtp_ts_{0};
     statusbar::itc::SeqlockValue<ReceiveState> receive_state_;  ///< real-time -> RTCP session
 };
 

@@ -30,8 +30,8 @@ extern "C" int LLVMFuzzerTestOneInput(uint8_t const* data, size_t size)
     now_ns += STEP_NS;
     std::span<uint8_t const> const input{data, size};
     auto const message = padl::sap::parse_sap_packet(input);
-    bool const forged = size % 7 == 0;  // now and then from another host than its origin field names
-    (void)directory.handle_packet(input, message && !forged ? message->origin : statusbar::ip::IPv4Address{10, 0, 0, 9}, now_ns);
+    bool const forged = (size % 7) == 0;  // now and then from another host than its origin field names
+    (void)directory.handle_packet(input, message && (!forged) ? message->origin : statusbar::ip::IPv4Address{10, 0, 0, 9}, now_ns);
     if (message) {
         (void)padl::sap::origin_line(message->sdp);
         (void)padl::sap::read_origin_line(message->sdp);
@@ -39,14 +39,14 @@ extern "C" int LLVMFuzzerTestOneInput(uint8_t const* data, size_t size)
             (void)padl::sdp::to_string(*session);
         }
     }
-    if ((now_ns / STEP_NS) % 1000 == 0) {
+    if (((now_ns / STEP_NS) % 1000) == 0) {
         (void)directory.expire(now_ns);
     }
     if (directory.entries().size() > padl::sap::SapDirectory::MAX_SESSIONS) {
         std::abort();
     }
     for (auto const& entry : directory.entries()) {
-        if (entry.first_seen_ns > entry.last_seen_ns || entry.last_seen_ns > now_ns) {
+        if ((entry.first_seen_ns > entry.last_seen_ns) || (entry.last_seen_ns > now_ns)) {
             std::abort();  // first seen, then seen again, never later than now
         }
     }

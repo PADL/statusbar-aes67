@@ -141,7 +141,7 @@ class XdpRtcpPort final : public RtcpPort
 
 auto XdpTransport::RtcpPipe::offer(Datagram const& datagram) noexcept -> bool
 {  // NOLINT(statusbar-block-statements): the datagram copied into a frame, field by field
-    if (datagram.payload.size() > MAX_DATAGRAM || !queue_.can_publish()) {
+    if ((datagram.payload.size() > MAX_DATAGRAM) || (!queue_.can_publish())) {
         dropped_.store(dropped_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
         return false;
     }
@@ -181,7 +181,7 @@ auto XdpTransport::render_frame(
         return std::nullopt;
     }
     auto const offset = rtp::serialize_rtp_frame_headers(addressing, header, payload_length, slot->buffer);
-    if (!offset || !render(slot->buffer.subspan(*offset, payload_length))) {
+    if ((!offset) || (!render(slot->buffer.subspan(*offset, payload_length)))) {
         (void)pool.put(*slot);  // back to the pool unused
         return std::nullopt;
     }
@@ -200,7 +200,7 @@ XdpTransport::~XdpTransport()
     delete_port_states();
     collect_retired();
     while (auto slot = tx_pool_.claim()) {
-        (void)context_.tx_cancel(slot->handle);
+        (void)context_.tx_cancel(slot->handle);  // frees the frame: it cannot fail
     }
 }
 
@@ -237,24 +237,6 @@ auto XdpTransport::config_for(std::string_view const interface, Options const& o
     };
 }
 
-#if defined(__linux__)
-namespace {
-
-/// `queue` of `ifindex` to `mode` over a TcClient of its own.
-auto settle_over_tc(
-    int const ifindex, statusbar::net::tc::LaunchTimeQueue const& queue, statusbar::net::tc::LaunchTimeMode const mode)
-    -> statusbar::StatusValue<statusbar::net::tc::LaunchTimeQueueAction>
-{
-    statusbar::net::tc::TcClient tc;
-    if (auto const opened = tc.open(); !opened) {
-        return statusbar::forward_failure(opened);
-    }
-    return statusbar::net::tc::settle_launch_time_queue(tc, ifindex, queue, mode);
-}
-
-}  // namespace
-#endif
-
 auto XdpTransport::settle_launch_time(
     std::string_view const interface, statusbar::net::tc::LaunchTimeMode const mode, XdpQueueLayout const& layout)
     -> statusbar::StatusValue<statusbar::net::tc::LaunchTimeQueueAction>
@@ -263,12 +245,10 @@ auto XdpTransport::settle_launch_time(
     if (mode == statusbar::net::tc::LaunchTimeMode::unsupported) {
         return statusbar::net::tc::LaunchTimeQueueAction::none;
     }
-    auto const ifindex = statusbar::net::interface_index(interface);
-    auto const queues = statusbar::net::tx_queue_count(interface);
-    if (!ifindex || !queues) {
-        return statusbar::failure(ifindex ? queues.error() : ifindex.error());
-    }
-    return settle_over_tc(*ifindex, launch_time_queue(*queues, layout), mode);
+    return statusbar::net::tc::with_interface_tc(
+        interface, [&](statusbar::net::tc::TcControl& tc, int const ifindex, uint16_t const tx_queues) {
+            return statusbar::net::tc::settle_launch_time_queue(tc, ifindex, launch_time_queue(tx_queues, layout), mode);
+        });
 #else
     (void)interface, (void)mode, (void)layout;
     return failure(std::errc::not_supported);
@@ -337,6 +317,7 @@ auto XdpTransport::open(std::string_view const interface, Options const& options
     }
     std::unique_ptr<XdpTransport> transport{new XdpTransport{std::move(*info)}};
     transport->queue_ = options.queue;
+    transport->launch_clock_.set_window(options.launch_window);
     if (auto opened = transport->open_steered(options); !opened) {
         return statusbar::forward_failure(opened);
     }
@@ -367,7 +348,7 @@ auto XdpTransport::open_steered(Options const& options) -> statusbar::Status
 
 auto XdpTransport::rss_verdict(statusbar::Status const& steered) noexcept -> statusbar::Status
 {
-    if (steered || steered.error() == std::errc::operation_not_supported) {
+    if (steered || (steered.error() == std::errc::operation_not_supported)) {
         return statusbar::success();
     }
     return statusbar::failure(Aes67Error::rss_not_steered);
@@ -416,10 +397,10 @@ auto XdpTransport::check_receive(Endpoint const& destination) const noexcept -> 
     }
     bool const new_group =
         std::ranges::find(groups_, destination.address, &std::pair<statusbar::ip::IPv4Address, size_t>::first) == groups_.end();
-    if (new_group && groups_.size() == MAX_GROUPS) {
+    if (new_group && (groups_.size() == MAX_GROUPS)) {
         return statusbar::failure(statusbar::net::XdpError::too_many_filter_rules);
     }
-    if (live_ports_ == MAX_PORTS || !added_.can_publish()) {
+    if ((live_ports_ == MAX_PORTS) || (!added_.can_publish())) {
         return statusbar::failure(std::errc::resource_unavailable_try_again);
     }
     return statusbar::success();
@@ -455,7 +436,7 @@ void XdpTransport::port_closed(PortState* const state) noexcept
 void XdpTransport::release_group(statusbar::ip::IPv4Address const& group) noexcept
 {
     auto const it = std::ranges::find(groups_, group, &std::pair<statusbar::ip::IPv4Address, size_t>::first);
-    if (it != groups_.end() && --it->second == 0) {
+    if ((it != groups_.end()) && (--it->second == 0)) {
         groups_.erase(it);  // no allocation
     }
 }
@@ -476,7 +457,7 @@ auto XdpTransport::open_rtcp(RtcpOptions const& options) -> statusbar::StatusVal
     if (!options.destination.address.is_multicast()) {
         return statusbar::failure(Aes67Error::unsupported_destination);
     }
-    if (live_rtcp_ == MAX_RTCP_PORTS || !rtcp_added_.can_publish()) {
+    if ((live_rtcp_ == MAX_RTCP_PORTS) || (!rtcp_added_.can_publish())) {
         return statusbar::failure(std::errc::resource_unavailable_try_again);
     }
     auto socket = open_rtcp_socket(interface_, options);
@@ -584,7 +565,7 @@ auto compile_group_rules(
     bool all = true;
     for (size_t i = 0; i < ports.size(); ++i) {
         ports[i]->rule_error = rule_group(ports.first(i), *ports[i], rules, count);
-        all = all && !ports[i]->rule_error;
+        all = all && (!ports[i]->rule_error);
     }
     return {count, all};
 }
@@ -597,8 +578,8 @@ auto XdpTransport::compile_rules(
     std::span<statusbar::net::CompiledRule<32>> const rules) noexcept -> std::pair<size_t, std::error_code>
 {
     // The tagged rule's slot is kept, so a port still to be retired cannot push it out.
-    auto [count, all] = compile_group_rules(ports, rules.first(rules.size() - (vid && !rules.empty() ? 1 : 0)));
-    if (vid && count < rules.size()) {
+    auto [count, all] = compile_group_rules(ports, rules.first(rules.size() - (vid && (!rules.empty()) ? 1 : 0)));
+    if (vid && (count < rules.size())) {
         rules[count++] = tagged_groups_rule(*vid);  // last: a VID change touches only the tail
     }
     return {count, all ? std::error_code{} : make_error_code(statusbar::net::XdpError::too_many_filter_rules)};
@@ -607,7 +588,7 @@ auto XdpTransport::compile_rules(
 void XdpTransport::release_held() noexcept
 {
     for (size_t i = 0; i < held_count_; ++i) {
-        (void)context_.rx_release(held_[i]);
+        (void)context_.rx_release(held_[i]);  // frees the frame: it cannot fail
     }
     held_count_ = 0;
 }
@@ -626,7 +607,7 @@ void XdpTransport::refill_tx_pool() noexcept
 void XdpTransport::begin_tick() noexcept
 {
     release_held();
-    if (update_ports() || receive_vid() != installed_vid_) {
+    if (update_ports() || (receive_vid() != installed_vid_)) {
         install_rules();
     }
     update_rtcp_pipes();
@@ -664,21 +645,20 @@ auto XdpTransport::commit(statusbar::net::EthernetTxSlot const& slot, size_t con
     // A pooled frame was claimed untimed (tx_start): on a socket with launch time every frame gets its
     // time now, since the driver may otherwise reuse the previous frame's. It cannot fail: the socket
     // is open and carries TX metadata.
-    if (context_.tx_launch_time()) {
-        uint64_t const departure = phc_clock_ ? departure_ns : 0;  // no PHC: untimed (the tick's reading is 0)
-        (void)context_.tx_set_launch_time(slot.handle, static_cast<int64_t>(launch_clock_.next(departure, tick_phc_ns_)));
-    }
-    return context_.tx_commit(slot.handle, length).has_value();  // a full ring frees the frame
+    uint64_t const departure = phc_clock_ ? departure_ns : 0;  // no PHC: untimed (the tick's reading is 0)
+    return launch_clock_.commit(context_, slot.handle, length, departure, tick_phc_ns_, tick_nic_phc_ns_);
 }
 
 void XdpTransport::start_cycle() noexcept
 {
     // Reap TX completions, hold back the senders' frames, then offer the kernel the rest. The launch
-    // clock is read once here for the tick's commits.
+    // clock is read once here for the tick's commits, the NIC's PHC only when it gives no reading.
     tick_phc_ns_ = context_.tx_launch_time() ? statusbar::net::phc_now_ns(phc_clock_) : 0;
-    (void)context_.tx_complete();
+    bool const nic_phc = (tick_phc_ns_ == 0) && phc_clock_ && launch_clock_.reads_nic_phc();  // only where it is used
+    tick_nic_phc_ns_ = context_.tx_launch_time() && nic_phc ? statusbar::net::phc_now_ns(nic_phc_clock_) : 0;
+    (void)context_.tx_complete();  // refused only before the socket is open
     refill_tx_pool();
-    (void)context_.fill_replenish();
+    (void)context_.fill_replenish();  // it cannot fail
     context_.begin_cycle();
 }
 
@@ -689,14 +669,14 @@ void XdpTransport::receive_frames() noexcept
     statusbar::net::RxTimePoint const now = statusbar::net::rx_clock_now();  // the pass's one read of the RX clock
     while (held_count_ < RECEIVE_BATCH) {
         auto slot = context_.rx_start(now);
-        if (!slot || !*slot) {
+        if ((!slot) || (!*slot)) {
             break;
         }
         auto const& rx = **slot;
         if (dispatch_frame(rx.buffer, ports, pipes, refusals_)) {
             held_[held_count_++] = rx.handle;
         } else {
-            (void)context_.rx_release(rx.handle);
+            (void)context_.rx_release(rx.handle);  // frees the frame: it cannot fail
         }
     }
 }
@@ -717,7 +697,7 @@ auto outcome(
     bool const matched, bool const kept, std::span<uint8_t const> const payload, bool const rtp, RefusalCounter& refusals) noexcept
     -> Offered
 {
-    if (!matched || kept) {
+    if ((!matched) || kept) {
         return matched ? Offered::kept : Offered::unmatched;
     }
     if (!is_multiplexed_rtcp(payload)) {
@@ -733,11 +713,11 @@ auto offer_to_ports(
     Datagram const& datagram,
     RefusalCounter& refusals) noexcept -> Offered
 {
-    bool const rtp = !is_multiplexed_rtcp(datagram.payload) && rtp::parse_rtp(datagram.payload).has_value();
+    bool const rtp = (!is_multiplexed_rtcp(datagram.payload)) && rtp::parse_rtp(datagram.payload).has_value();
     bool matched = false;
     bool kept = false;
     for (auto* const port : ports) {
-        if (port->destination == destination && !port->closed.load(std::memory_order_relaxed)) {
+        if ((port->destination == destination) && (!port->closed.load(std::memory_order_relaxed))) {
             matched = true;
             kept = (rtp && port->offer(datagram)) || kept;
         }
@@ -751,7 +731,7 @@ auto offer_to_rtcp(
 {
     bool matched = false;
     for (auto* const pipe : pipes) {
-        if (pipe->destination() == destination && !pipe->closed.load(std::memory_order_relaxed)) {
+        if ((pipe->destination() == destination) && (!pipe->closed.load(std::memory_order_relaxed))) {
             (void)pipe->offer(datagram);  // copied: the frame need not be held
             matched = true;
         }
@@ -784,7 +764,7 @@ auto XdpTransport::dispatch_frame(
     }
     auto const [destination, datagram] = addressed(*udp);
     auto const offered = offer_to_ports(ports, destination, datagram, refusals);
-    if (!offer_to_rtcp(pipes, destination, datagram) && offered == Offered::unmatched) {
+    if ((!offer_to_rtcp(pipes, destination, datagram)) && (offered == Offered::unmatched)) {
         refusals.count(Refusal::unmatched);
     }
     return offered == Offered::kept;
@@ -792,7 +772,7 @@ auto XdpTransport::dispatch_frame(
 
 void XdpTransport::end_tick() noexcept
 {
-    bool const ok = context_.tx_flush().has_value();
+    bool const ok = launch_clock_.flush(context_, phc_clock_).has_value();  // late frames counted after a kick
     tx_health_.record(ok, ok ? 0 : context_.stats().tx_flush_errno);
     if (reset_socket_stats_.exchange(false, std::memory_order_relaxed)) {
         context_.reset_stats();

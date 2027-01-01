@@ -37,7 +37,7 @@ struct RtcpBandwidthShare
 /// The share of the RTCP bandwidth this participant's group gets (Section 6.3.1).
 [[nodiscard]] constexpr auto rtcp_bandwidth_share(RtcpIntervalParams const& p) noexcept -> RtcpBandwidthShare
 {
-    if (p.senders > p.members / 4.0) {
+    if (p.senders > (p.members / 4.0)) {
         return {.participants = static_cast<double>(p.members), .bandwidth = p.rtcp_bandwidth};
     }
     if (p.we_sent) {
@@ -50,7 +50,7 @@ struct RtcpBandwidthShare
 /// the first report) and the members' share of the RTCP bandwidth, at most a day.
 [[nodiscard]] constexpr auto deterministic_rtcp_interval(RtcpIntervalParams const& p) noexcept -> uint64_t
 {
-    if (p.rtcp_bandwidth <= 0.0 || p.members == 0) {
+    if ((p.rtcp_bandwidth <= 0.0) || (p.members == 0)) {
         return p.initial ? p.minimum_ns / 2 : p.minimum_ns;
     }
     double const minimum = p.initial ? static_cast<double>(p.minimum_ns) / 2.0 : static_cast<double>(p.minimum_ns);

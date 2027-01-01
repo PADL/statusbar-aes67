@@ -7,6 +7,14 @@ How the `aes67` module's `Sender` frames, times and describes a stream; the modu
 
 ## Sender
 
+- When a packet is due, which run it belongs to and its sequence number and timestamp are a
+  `PacketSchedule`'s (the grid, the due rule, the resynchronisation below, a held start, each
+  run's SSRC and sequence); the `Sender` keeps the session and SDP, the grandmaster, report
+  holds, counters and rendering. `configure()` opens the transport with a `SendPlan`, which names
+  the grandmaster known then (`set_grandmaster()`; one learnt later reaches a plan at the next
+  `configure()`, as the sender reopens nothing for it). Over a
+  frame port ([AES67_TRANSPORTS.md](AES67_TRANSPORTS.md)) the frames are written at their
+  indices and the port's own schedule, given the `SendRun`, sends them.
 - Packet times (AES67-2023 Clause 7.2): a sender sends any whole number of frames per
   packet whose payload fits `MAX_PAYLOAD`, 1440 octets (Clause 6.3); larger fails
   `packet_too_large`. That covers 125 us, 250 us, 333 us, 1 ms and 4 ms (Clauses 7.2.1 and
@@ -34,9 +42,21 @@ How the `aes67` module's `Sender` frames, times and describes a stream; the modu
   1 ms at 48 kHz), before `configure()`. The phase adds no latency and leaves the
   timestamps on the index grid.
 - The SSRC is random per `configure()`, the sequence starts at a random value and counts
-  up, and the marker is never set.
+  up, and the marker is never set. `set_fixed_ssrc()`, before `configure()` (refused,
+  `Aes67Error::configured`, after), fixes the SSRC instead and numbers from the index: wherever a
+  run starts or resynchronises its sequence is `index / frames_per_packet` mod 2^16, counting on by
+  one a packet in between, so two senders with the same format, phase and SSRC send identical RTP
+  headers on two networks (SMPTE ST 2022-7 Clause 6) or in two devices. A frame port's run carries
+  the rule (`SendRun::index_numbered`) and its engine's schedule renumbers as the packet path does.
+  A pause keeps the SSRC, and its RTCP session says no BYE until it closes, since the stream
+  resumes under it. `stable_ssrc(key)` derives one from a key every copy of the stream shares (a
+  pair's slot, or a key two devices are given alike), never one leg's interface or address. A
+  random start (RFC 3550 Section 5.1) guards encrypted streams against known-plaintext attack,
+  which AES67 does not use.
 - Frames the provider does not have (`Supply::missing`) are sent as silence and counted
-  lost; with no provider (`Supply::none`) silence is sent and nothing is counted. Silence
+  lost, or with `set_withhold_missing()` the packet is withheld instead (`Counters::withheld`,
+  its sequence number spent): a copy of a stream a 2022-7 receiver merges must never carry
+  silence where another copy carries audio (SMPTE ST 2022-7 Clause 7 merges on presence); with no provider (`Supply::none`) silence is sent and nothing is counted. Silence
   is the encoding's (`fill_silence()`): zero bytes for L16/L24/L32, and for AM824 the
   word 0x40000000 per sample (MBLA label, zero sample), since a zero word is IEC 60958
   data. A packet that is not all `Supply::frames` is silence throughout. More
@@ -44,17 +64,22 @@ How the `aes67` module's `Sender` frames, times and describes a stream; the modu
   lost. After a backward step of the clock it sends nothing until now catches up with
   what it has sent, so no index goes out twice, unless the step exceeds `MAX_BURST`
   packets, when it resynchronises.
+- A packet port that gathers its packets' frames elsewhere (`SendPort::gather_from()`) has each
+  packet counted sent as its sender hands it over, so packets its run there never sent are
+  counted as sent; the frames it found missing are lost (`lost_elsewhere()`).
 - Payloads are rendered in place: `tick()` hands the provider the payload span of the
   transport's next TX buffer through `SendPort::send_rendered()`, so the frames are copied
   once, provider to wire buffer. When the transport has no buffer to give (counted
   dropped), the frames are pulled into a staging buffer instead, so a missing pull is
   counted lost all the same; when the transport refuses the packet after rendering, the
   frames were already pulled and the packet is counted dropped without a second pull.
-- A sender is in `State::error` while its transport reports `send_error()`, checked every
-  tick, and returns to ready when it clears.
+- A sender is in `State::error` while its transport reports `send_error()`, or its frame port
+  `FrameSend::error()` (a run the port refused or stopped and will not retry unasked), checked
+  every tick and at `pause()`, and returns to ready when it clears.
 - `session()` gives origin the transport's interface address, the group with its TTL, the
   encoding, channels, rate and ptime, `ts-refclk:ptp=IEEE1588-2008:<EUI-64>:<domain>` and
-  `clock-domain:PTPv2 <domain>` from `set_grandmaster()` (none set: `ts-refclk:localmac=` with
+  `clock-domain:PTPv2 <domain>` from `set_grandmaster()`, the latter at session level too, where RAVENNA
+  defines it (none set: `ts-refclk:localmac=` with
   `Transport::local_mac()`, the sender's own clock, VSF TR-10-1 Section 10.4; `references()`), `mediaclk:direct=0`, a source
   filter naming this host for a multicast group, and `a=recvonly`, as AES67's examples and
   Dante write it. A `Grandmaster` whose `version` is `ieee802_1as` is written
@@ -73,7 +98,10 @@ How the `aes67` module's `Sender` frames, times and describes a stream; the modu
   `configure()`, grandmaster change (`traceable` included), rename and change of attributes. Ids and versions are kept
   to 63 bits. `continue_from()` carries the id and version (and the send offset, grandmaster, media
   clock, name and attributes) to a replacement sender, so its next `configure()` announces the same
-  session one version on.
+  session one version on. A duplicated session (`sdp::duplicated_session()`) announces the primary's version alone:
+  `set_version_leader(&primary)` on the secondary moves the primary's version on with each of the secondary's, so a
+  change to the secondary leg alone (its grandmaster, its IPMX declaration) is a new version of the pair. A change
+  made to both legs then moves it by two. `continue_from()` does not carry the leader.
 - `set_attributes()` gives `session()` session-level attributes the caller interprets (`sdp::Attribute`, such as
   an `x-` extension naming the stream in a control protocol), written after the sender's own, in order.
 - `set_st2110(true)` gives `session()` ST 2110-30's form (Section 6.2): the channel order as an fmtp

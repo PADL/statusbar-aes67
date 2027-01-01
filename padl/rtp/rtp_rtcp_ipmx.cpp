@@ -77,8 +77,11 @@ void append_pcm_media_info(statusbar::BufferSerializerBuilder& writer, IpmxPcmMe
     IpmxInfoBlockHeader header{};
     statusbar::BufferDeserializerBuilder reader{extension};
     reader.parse(&header);
-    if (!reader || header.tag.get() != IPMX_TAG || block_length(header.length) < IpmxInfoBlockHeader::LENGTH ||
-        block_length(header.length) > extension.size()) {
+    if ((!reader) || (header.tag.get() != IPMX_TAG)) {
+        return std::nullopt;
+    }
+    size_t const length = block_length(header.length);
+    if ((length < IpmxInfoBlockHeader::LENGTH) || (length > extension.size())) {
         return std::nullopt;
     }
     return header;
@@ -99,7 +102,7 @@ struct MediaInfoBlock
     statusbar::ieee::doublet_t type{};
     statusbar::ieee::doublet_t length{};
     reader.parse(&type).parse(&length);
-    if (!reader || block_length(length) > rest.size()) {
+    if ((!reader) || (block_length(length) > rest.size())) {
         return std::nullopt;
     }
     return MediaInfoBlock{.type = type.get(), .bytes = rest.first(block_length(length))};
@@ -112,7 +115,7 @@ struct MediaInfoBlock
     statusbar::BufferDeserializerBuilder reader{media_bytes};
     reader.parse(&media);
     size_t const order = size_t{media.channel_order_words.get()} * 4;
-    if (!reader || media_bytes.size() - IpmxPcmMediaInfoHeader::LENGTH < order) {
+    if ((!reader) || ((media_bytes.size() - IpmxPcmMediaInfoHeader::LENGTH) < order)) {
         return std::nullopt;
     }
     return IpmxPcmMediaInfo{
@@ -134,7 +137,7 @@ struct MediaInfoBlock
         if (!media) {
             return false;
         }
-        if (media->type == IPMX_MEDIA_PCM && !block.pcm) {
+        if ((media->type == IPMX_MEDIA_PCM) && (!block.pcm)) {
             block.pcm = parse_pcm_media_info(media->bytes);
             if (!block.pcm) {
                 return false;
@@ -159,8 +162,10 @@ auto ipmx_info_block_size(IpmxInfoBlock const& block) noexcept -> size_t
 auto serialize_ipmx_info_block(IpmxInfoBlock const& block, std::span<uint8_t> const out) noexcept -> std::optional<size_t>
 {
     size_t const size = ipmx_info_block_size(block);
-    if (block.ts_refclk.size() > IpmxInfoBlockHeader::TS_REFCLK_LENGTH ||
-        block.mediaclk.size() > IpmxInfoBlockHeader::MEDIACLK_LENGTH || size / 4 > 0x10000 || out.size() < size) {
+    bool const fields_fit = (block.ts_refclk.size() <= IpmxInfoBlockHeader::TS_REFCLK_LENGTH) &&
+        (block.mediaclk.size() <= IpmxInfoBlockHeader::MEDIACLK_LENGTH);
+    bool const size_fits = ((size / 4) <= 0x10000) && (out.size() >= size);
+    if ((!fields_fit) || (!size_fits)) {
         return std::nullopt;
     }
     statusbar::BufferSerializerBuilderWithBuffer writer{out};

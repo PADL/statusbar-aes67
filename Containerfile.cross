@@ -21,10 +21,15 @@ ARG STATUSBAR_TOOLCHAIN=clang
 # may reuse a cached arm64 manifest of debian:<version> (e.g. left over
 # from the emulated builder), silently turning the build into qemu.
 FROM --platform=linux/amd64 debian:${DEBIAN_VERSION}
+ARG DEBIAN_VERSION
 ARG TARGET_ARCH
 ARG STATUSBAR_TOOLCHAIN
 
 RUN dpkg --add-architecture "${TARGET_ARCH}" \
+ && if [ "$DEBIAN_VERSION" = "trixie" ]; then \
+      echo "deb http://deb.debian.org/debian trixie-backports main" \
+        > /etc/apt/sources.list.d/backports.list ; \
+    fi \
  && apt-get update && apt-get install -y --no-install-recommends \
       clang clang-tools lld \
       cmake ninja-build ccache pkg-config \
@@ -39,6 +44,9 @@ RUN dpkg --add-architecture "${TARGET_ARCH}" \
       libelf-dev:${TARGET_ARCH} \
       zlib1g-dev:${TARGET_ARCH} \
       libasound2t64 libbpf1 libxdp1 \
+ && if [ "$DEBIAN_VERSION" = "trixie" ]; then \
+      apt-get install -y --no-install-recommends -t trixie-backports linux-libc-dev ; \
+    fi \
  && if [ "$STATUSBAR_TOOLCHAIN" = "gcc" ]; then \
       apt-get install -y --no-install-recommends \
         g++-16-aarch64-linux-gnu libstdc++-16-dev-arm64-cross ; \

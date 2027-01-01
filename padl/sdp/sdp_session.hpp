@@ -5,8 +5,8 @@
 
 /// SDP - RFC 8866 session descriptions, the subset AES67 uses: origin, name, IPv4 connection, L16/L24/L32/AM824 audio
 /// media, ptime, RFC 7273 clocks, RAVENNA clock-domain, RFC 4570 source filters, the RFC 3605 RTCP port, maxptime and
-/// fmtp's channel-order and IPMX, and session-level extension attributes (written only). Session- or media-level values
-/// resolve through the effective_*() accessors.
+/// fmtp's channel-order and IPMX, RFC 5888 media grouping (RFC 7104 duplication, SMPTE ST 2110-10 Section 8.5),
+/// session-level extension attributes (written only); effective_*() resolve the levels.
 
 #include "padl/sdp/sdp_error.hpp"
 #include "statusbar/ieee/ieee.hpp"
@@ -70,11 +70,26 @@ enum class Encoding : uint8_t
 /// `c=IN IP4 <address>[/<ttl>]`
 struct Connection
 {
-    /// Written for a multicast address whose TTL is 0 (RFC 8866 requires one).
+    /// The TTL of a group given none (RFC 8866 requires one), outside 224.0.0.0/24.
     static constexpr uint8_t DEFAULT_MULTICAST_TTL = 32;
+    /// The TTL of a group in the local network control block, 224.0.0.0/24, never forwarded (RFC 5771 Section 4).
+    static constexpr uint8_t LINK_LOCAL_MULTICAST_TTL = 1;
 
     statusbar::ip::IPv4Address address;
     uint8_t ttl{0};  ///< multicast TTL; 0 when absent (unicast, or a sender that left it out)
+
+    /// The TTL for `group` given none: LINK_LOCAL_MULTICAST_TTL in 224.0.0.0/24, else DEFAULT_MULTICAST_TTL.
+    [[nodiscard]] static constexpr auto default_ttl_for_group(statusbar::ip::IPv4Address const group) noexcept -> uint8_t
+    {
+        bool const link_local = (group.octet(0) == 224) && (group.octet(1) == 0) && (group.octet(2) == 0);
+        return link_local ? LINK_LOCAL_MULTICAST_TTL : DEFAULT_MULTICAST_TTL;
+    }
+
+    /// `ttl`, or default_ttl_for_group(address) where it is 0.
+    [[nodiscard]] constexpr auto effective_ttl() const noexcept -> uint8_t
+    {
+        return ttl != 0 ? ttl : default_ttl_for_group(address);
+    }
 
     auto operator==(Connection const&) const noexcept -> bool = default;
 };
@@ -154,7 +169,7 @@ struct ReferenceClocks
     }
 
     /// Whether the level gives any ts-refclk at all.
-    [[nodiscard]] auto given() const noexcept -> bool { return !ptp.empty() || !other.empty(); }
+    [[nodiscard]] auto given() const noexcept -> bool { return (!ptp.empty()) || (!other.empty()); }
 
     auto operator==(ReferenceClocks const&) const noexcept -> bool = default;
 };
@@ -257,6 +272,9 @@ struct Media
     std::string channel_order;
     /// The primary format's fmtp declares `IPMX` (VSF TR-10-1 Section 10.1): read, and written as that fmtp's last parameter.
     bool ipmx{false};
+    /// `a=mid:` (RFC 5888 Section 4), the tag a Group names this media by; empty when absent. A tag that is not a token
+    /// is neither read nor written.
+    std::string mid;
 
     /// The primary format.
     [[nodiscard]] constexpr auto format() const noexcept -> PayloadFormat
@@ -323,25 +341,10 @@ struct Media
 /// The attribute names this module writes or parse() reads, and those AES67, RAVENNA and ST 2022-7 senders give beside
 /// them (framecount, mid, group, ssrc): an Attribute with one of these names, in any case, is not written, so an
 /// extension never overrides the session's own attributes.
-inline constexpr std::array<std::string_view, 18> RESERVED_ATTRIBUTES{
-    "sendrecv",
-    "sendonly",
-    "recvonly",
-    "inactive",
-    "ts-refclk",
-    "mediaclk",
-    "clock-domain",
-    "source-filter",
-    "rtpmap",
-    "rtcp",
-    "rtcp-mux",
-    "ptime",
-    "maxptime",
-    "fmtp",
-    "framecount",
-    "mid",
-    "group",
-    "ssrc",
+inline constexpr std::array<std::string_view, 19> RESERVED_ATTRIBUTES{
+    "sendrecv",  "sendonly",      "recvonly", "inactive", "ts-refclk", "mediaclk", "clock-domain",
+    "sync-time", "source-filter", "rtpmap",   "rtcp",     "rtcp-mux",  "ptime",    "maxptime",
+    "fmtp",      "framecount",    "mid",      "group",    "ssrc",
 };
 
 /// Whether `name` is one of RESERVED_ATTRIBUTES, compared without regard to case.
@@ -357,11 +360,31 @@ struct Attribute
     auto operator==(Attribute const&) const noexcept -> bool = default;
 };
 
+/// `a=group:<semantics> <mid>...` (RFC 5888 Section 5), session level: media sections, named by their `a=mid` tags,
+/// that belong together. A tag that is not a token, or beyond MAX_TAGS, is neither read nor written.
+struct Group
+{
+    static constexpr size_t MAX_TAGS = 16;
+
+    std::string semantics;  ///< a token: DUPLICATION for RFC 7104's
+    statusbar::sg14::inplace_vector<std::string, MAX_TAGS> mids;
+
+    auto operator==(Group const&) const noexcept -> bool = default;
+};
+
+/// RFC 7104 Section 3's semantics: the grouped media are one RTP stream sent more than once (SMPTE ST 2022-7).
+inline constexpr std::string_view DUPLICATION = "DUP";
+/// The tags a duplicated stream's two media sections carry, as SMPTE ST 2110-10 Annex B writes them.
+inline constexpr std::string_view PRIMARY_TAG = "primary";
+inline constexpr std::string_view SECONDARY_TAG = "secondary";
+
 /// A session description
 struct Session
 {
     /// The most audio media sections parse() reads; a description with more fails too_many_media.
     static constexpr size_t MAX_MEDIA = 16;
+    /// The most groups parse() reads; further ones are ignored.
+    static constexpr size_t MAX_GROUPS = 4;
 
     std::string username{"-"};
     uint64_t session_id{0};
@@ -374,8 +397,9 @@ struct Session
     ReferenceClocks clocks;  ///< a=ts-refclk
     std::optional<MediaClock> media_clock;
     std::optional<SourceFilter> source_filter;
-    std::optional<uint8_t> clock_domain;  ///< a=clock-domain (see effective_clock_domain())
-    std::vector<Attribute> attributes;    ///< written after the other session attributes, in order; parse() leaves it empty
+    std::optional<uint8_t> clock_domain;                        ///< a=clock-domain (see effective_clock_domain())
+    statusbar::sg14::inplace_vector<Group, MAX_GROUPS> groups;  ///< a=group, session level only, in order
+    std::vector<Attribute> attributes;  ///< written after the other session attributes, in order; parse() leaves it empty
     std::vector<Media> media;
 
     [[nodiscard]] auto effective_direction(Media const& m) const noexcept -> Direction
@@ -433,6 +457,29 @@ struct Session
 /// M 1, DM, ST and LtRt 2, 51 6, 71 8, 222 24, SGRP 4, Unn nn (01-64); nullopt for any other form.
 [[nodiscard]] auto channel_order_channels(std::string_view order) noexcept -> std::optional<uint32_t>;
 
+/// The media one stream is sent on more than once (RFC 7104): the indices into `session.media` of the first DUPLICATION
+/// group's tags, in its order, each the first media with that mid; empty unless two or more name media read.
+[[nodiscard]] auto duplicated_media(Session const& session) -> statusbar::sg14::inplace_vector<size_t, Group::MAX_TAGS>;
+
+/// `session` with media `media` alone and no group: one leg of a duplicated session (RFC 7104), as a single-leg receiver
+/// or sender reads it. `media` must index `session.media`.
+[[nodiscard]] auto leg_session(Session const& session, size_t media) -> Session;
+
+/// Whether two legs' ts-refclk references may name one timeline (SMPTE ST 2110-10 Section 8.2): false only when both
+/// name grandmasters alone and no two name the same clock. A leg naming no PTP clock, or `traceable`, is left to the
+/// receiver's check of its own network's grandmaster.
+[[nodiscard]] auto related_clocks(std::span<PtpReference const> a, std::span<PtpReference const> b) noexcept -> bool;
+
+/// Whether media `a` and `b` of `session` describe one stream (SMPTE ST 2022-7 Clause 6): one format, channel order,
+/// frames per packet (Media::frames_per_packet(): 0.12 and 0.125 ms alike) and media clock. Both must index
+/// `session.media`.
+[[nodiscard]] auto same_stream(Session const& session, size_t a, size_t b) noexcept -> bool;
+
+/// One SMPTE ST 2110-10 Section 8.5 description of `primary` and `secondary`, the first media of each tagged PRIMARY_TAG
+/// and SECONDARY_TAG and grouped DUPLICATION; with only one leg's media, that leg's session. `primary`'s origin and
+/// version: the caller moves the primary's version on a change of either (SDP_MODULE.md, "Grouping").
+[[nodiscard]] auto duplicated_session(Session const& primary, Session const& secondary) -> Session;
+
 /// Parse a session description (CRLF or LF). Fails without v=0, an IN IP4 origin, s=, t= and a
 /// connection for every audio media kept; unsupported_encoding when none is kept, missing_field for
 /// a dynamic payload type without an rtpmap. The primary format is the first with a supported rtpmap.
@@ -442,6 +489,10 @@ struct Session
 /// IP4 <address>") into `session`'s origin fields, as parse() does: for a SAP
 /// deletion, which may carry only that line. On failure `session` is unchanged.
 [[nodiscard]] auto parse_origin_line(std::string_view value, Session& session) -> statusbar::Status;
+
+/// The clock an `a=ts-refclk:` value (after the colon) names, as parse() reads a `ptp=` one (RFC 7273 Section 4.8);
+/// another source (`localmac=`, `ntp=`) or a malformed `ptp=` value names none: PtpVersion::other, kept as `text`.
+[[nodiscard]] auto ts_refclk_reference(std::string_view value) -> PtpReference;
 
 /// The text an `a=ts-refclk:` line carries for `clock` ("ptp=IEEE1588-2008:<EUI-64>:<domain>",
 /// "ptp=IEEE802.1AS-2011:<EUI-64>" or "ptp=<version>:traceable"), as to_string() writes it; a reference with no
@@ -458,9 +509,8 @@ struct Session
 [[nodiscard]] auto media_clock_value(MediaClock const& clock) -> std::string;
 
 /// Write a session description, CRLF line endings, fields in RFC 8866 order, sanitised so the
-/// output always parses. A PtpReference with neither grandmaster nor traceable, a unicast
-/// connection's TTL, and an Attribute whose name is not a token or is reserved are not written. Every media
-/// should have an effective connection.
+/// output always parses: a PtpReference with neither grandmaster nor traceable, a unicast connection's TTL and an
+/// Attribute whose name is not a token or is reserved are not written. Every media should have an effective connection.
 [[nodiscard]] auto to_string(Session const& session) -> std::string;
 
 }  // namespace padl::sdp

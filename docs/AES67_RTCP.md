@@ -46,7 +46,26 @@ schedules, the IPMX sender report, intervals, jitter and the CNAME; the module o
 - A receiver's session records the pair from each of the stream's SRs that carries the IPMX
   Info Block (`RtcpStats::remote_sr`, `RtcpSessionOptions::on_sender_report`); an SR
   without it gives no pair (its field may be RFC 3550's wall clock). Whether the pair's time is the receiver's
-  PTP is the sender's `ts-refclk`'s to say, which the handler checks.
+  PTP is the sender's `ts-refclk`'s to say, which the handler checks: the SDP's, and the Info Block's own, set
+  beside the pair as `RtcpStats::remote_reference` (`sdp::ts_refclk_reference()`; nullopt when the block gives none).
+- Events (`RtcpSessionOptions`, each optional, called inside `on_ready()` or `tick()` after `RtcpStats` is updated):
+  `on_receiver_report` for each RR sent or received and each report block on a sender's stream in another's SR
+  (RFC 3550 Section 6.4), `on_bye` for each BYE naming the remote (Section 6.6), and `on_cname_changed` when the
+  remote's CNAME differs from the last (Section 6.5.1), and `on_peer_changed` when a unicast peer's state changes (below).
+  A consumer follows the remote with these, not by comparing `stats()` from one tick to the next.
+- Unicast peer liveness (AES67-2023 Clause 6.3: a unicast sender should detect a receiver that has gone and stop
+  within 60 s). A session whose reports go to one host (a unicast RTCP destination) follows that host as
+  `RtcpStats::peer`: `unknown` until it first reports, `present` on each report, `left` on its BYE (Section 6.6: for a
+  receiver's session the stream's sender's; for a sender's, one from the peer's address naming the SSRC it last
+  reported under or the remote's), and `timed_out` after `PEER_TIMEOUT_NS` (25 s: Section 6.3.5's five deterministic intervals at
+  the 5 s minimum) without one. A report is, for a receiver's session, the stream's SR (from its source); for a sender's, an RR or a
+  report block on its stream from the peer's address, so the peer host's own stream's SRs and BYEs (bridge to bridge,
+  at one RTCP endpoint) say nothing of its receiver, and a new receiver session there with no block yet counts. A
+  compound with a BYE is never a report. A sender counts silence only while it sends, so one stopped for its peer
+  waits for the next report rather than timing out again. Silence adds up tick by tick, a gap counting at most
+  `MAX_SILENT_STEP_NS` (10 s): a PTP step (a new grandmaster) is no long silence. No timer of its own: the
+  report schedule ticks the session at least every interval. A group's session has no peer. Acting on it (stopping a
+  unicast stream) is the caller's.
 - The Info Block's strings are the SDP's (the first of `Sender::references()`, `ptp=` or `localmac=`;
   `media_clock_value()` of `Sender::media_clock()`); `measuredsamplerate` is the
   nominal rate in PTP time, `round(fs * (1 + r))` in a domain of rate offset r, kept
@@ -88,5 +107,13 @@ schedules, the IPMX sender report, intervals, jitter and the CNAME; the module o
   (RFC 3605), received here at the same port; otherwise, for a unicast stream, reports go
   to the sender (the source filter's source, else the origin address) at the same port. `a=rtcp-mux`
   leaves the stream with no RTCP (`rtcp_multiplexed`).
+- A unicast sender's reports arrive at this host's address at its destination's port + 1, the
+  port a receiver of its stream reports from (RFC 3550 Section 11). A host that both receives a
+  peer's unicast stream at port P and sends one to the peer's port P meets the peer there twice:
+  `UdpTransport` opens one socket per unicast RTCP endpoint (`RtcpSockets`), every port on it
+  receives each datagram, and each session applies what is its own (a receiver reads its stream's
+  source and SSRC, a sender the report blocks about its SSRC). A drain stops while a port's queue is full, so no
+  port loses one another read. The socket leaves with the first port's TTL and DSCP; a port with
+  another DSCP fails `address_in_use`, as a second bind would.
 - Times are PTP nanoseconds supplied by the caller (`on_ready()`, `tick()`); a report
   scheduled far beyond the minimum (PTP stepped back) is re-armed.

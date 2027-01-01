@@ -34,6 +34,52 @@ module overview in [AES67_MODULE.md](AES67_MODULE.md).
 - RTCP DSCP (AES67-2023 Clause 6.2): a sender marks its RTCP as its RTP stream, a receiver
   as it would mark a similar stream. `RtcpOptions::dscp` is that value; the caller passes
   the stream's (or would-be stream's) `SendOptions::dscp`, not the RTCP class of its own.
+- `Receiver` and `Sender` open their ports with `open_receive_stream(ReceivePlan)` and
+  `open_send_stream(SendPlan)`: the whole stream, so a transport may choose how to carry it.
+  A plan names the PTP grandmaster and domain of the stream's ts-refclk when it is known (a
+  receiver's from the SDP, a sender's from `set_grandmaster()` before `configure()`), so a
+  transport may tell a stream of another clock from its own.
+  The defaults call `open_receive_from()` (a source-specific group with a source to join
+  for), `open_receive()` and `open_send()`; `UdpTransport` and `XdpTransport` keep them.
+
+## Frame ports
+
+A port may packetise and depacketise the stream itself, beside the network, and accept or give
+frames at sample indices: `ReceivePort::frames()` returns its `FrameReceive`, `SendPort::frames()`
+its `FrameSend` (both null for a packet port, and constant for the port's life).
+
+- A `FrameReceive` admits and places packets by its `ReceivePlan` with the `Depacketizer`'s
+  rules and the plan's offset. `Receiver::drain()` asks it for the frames it placed
+  (`drain(now_index, handler)`), its counters and its `ReceiveState`, and passes on each change
+  of the offset (`set_offset()`); a sender-clocked plan's port forgets its offset on a new source
+  (`FrameDrain::offset_forgotten`), as the packet path does. There is no due-tick gate. A
+  `Receiver` without a `FrameHandler` hands the port one that drops the frames.
+- A `FrameSend` sends the `SendRun` it is given (SSRC, first sequence, first index, send offset)
+  on its `SendPlan`'s grid with a `PacketSchedule`. `Sender::tick()` keeps its own schedule:
+  each packet due is written into the port (`writable()`, in pieces where the port's storage
+  wraps, then `commit()`), counted as the packet path counts it, and the port sends it. A
+  run's first packet is placed `start_lead_frames()` past the newest due packet (held as for a
+  report), `pause()` stops the run, a hold that ends before that packet restarts it from the
+  newest due packet, and a changed send offset is passed on. A packet the port had no room for is
+  dropped, and the run leaves it out (its sequence number spent), as a packet port does. The
+  `SendState` an RTCP session reads comes from the port's `progress()` once that names the run
+  (`SendProgress::ssrc` and `first_index`); until the port has accepted it, the run's first packet
+  is published as not yet sent. A port that refused or stopped the run and will not try it
+  again unasked says why in `error()`, a plain read the tick makes; the sender is in
+  `State::error` with it, as with `Transport::send_error()`, until it clears.
+- A packet port may instead gather its packets' channels from frames other ports of its device
+  hold (`gather_from()`, `FrameReceive::location()`), keeping the sequence and timing its
+  sender gives each packet; `progress()` reports what it sent and found missing,
+  `sends_rendered()` whether it sends the payloads rendered for it now, and
+  `send_offset_in_force()` the send offset its packets leave at
+  ([AES67_SENDER.md](AES67_SENDER.md)).
+- Both are called on the real-time thread and neither may block or make a system call there.
+  `start()`, `stop()`, `set_send_offset()` and `set_offset()` only record the change: the
+  implementation publishes it (through `itc`) to a thread off the tick, which applies it to
+  whatever does the packet work. The tick never applies them itself.
+- `LoopTransport` in `aes67_test_support.hpp` has a frame port of each kind (`frame_ports`),
+  built from `Depacketizer` and `PacketSchedule`; the tests show the frames, counters, packets
+  and their timestamps equal the packet path's for the same input.
 
 ## UdpTransport
 
@@ -67,13 +113,28 @@ module overview in [AES67_MODULE.md](AES67_MODULE.md).
   in an SR class's queue (AES67-2023 Annex C.1.2). Both carry the sender's DSCP (`SendOptions::dscp`, from
   `Sender::set_dscp()`, by default `rtp::FrameAddressing::DSCP_MEDIA`, 34). A tick's packets are written straight
   into the `SEND_BATCH` slots of the sender's `sendmmsg()` batch.
+- A sender's socket to a group has `IP_MULTICAST_LOOP` off, so its datagrams leave by the
+  interface and never come back into this host's stack. With it on, the kernel copies every
+  packet to the sending CPU's backlog, whether or not a local socket wants it; at a fast packet
+  rate that is work queued behind the real-time thread on its own CPU. A host that receives its
+  own streams (a bench looping an output back into an input) opens the transport with
+  `UdpTransportOptions::multicast_loop`. A loopback interface returns the datagrams either way.
+  `XdpTransport` writes frames past the IP stack, so nothing it sends loops back.
+- A group's send sockets, RTP and RTCP alike, are bound to the group, so the kernel has no
+  bound source address; they name the interface's (`InterfaceInfo::address`, the SDP's origin
+  and source-filter address, and `XdpTransport`'s frames' source) in `IP_MULTICAST_IF`'s
+  `ip_mreqn` with the index. Without it the route chooses the source, and when the
+  interface's addresses are all link scope (169.254/16) and the group is not link-local
+  (239.69/16), Linux's `inet_select_addr()` takes a universe-scope address from another
+  interface: the management network's address on the media network.
 - An RTCP port is one socket for both directions. For a group it is bound to the group at
-  the RTCP port, joined, and sends there with loopback on, so a session receives its own
-  reports and must skip its own SSRC; for a unicast peer it is bound to `RtcpOptions::local`
-  (by default this address at the destination port), without `SO_REUSEADDR`, leaves as its
-  stream's socket does (by the interface, with `RtcpOptions::ttl`, at socket priority 0),
-  and sends to the peer: a second port on the same unicast address and port is refused
-  (`address_in_use`) rather than splitting the reports between the two.
+  the RTCP port, joined, and sends there from the interface's address with loopback on, so
+  a session receives its own reports and must skip its own SSRC; for a unicast peer it is
+  bound to `RtcpOptions::local` (by default this address at the destination port), without
+  `SO_REUSEADDR`, leaves as its stream's socket does (by the interface, with
+  `RtcpOptions::ttl`, at socket priority 0), and sends to the peer: a second port on the
+  same unicast address and port is refused (`address_in_use`) rather than splitting the
+  reports between the two.
 
 ## Streams under SRP
 

@@ -4,6 +4,7 @@
 #include "padl/aes67/aes67_rtcp.hpp"
 
 #include "padl/aes67/aes67_error.hpp"
+#include "padl/aes67/aes67_test_ports.hpp"
 #include "padl/aes67/aes67_udp_transport.hpp"
 #include "padl/mediaclock/mediaclock_ptp_clock.hpp"
 #include "padl/mediaclock/mediaclock_timebase.hpp"
@@ -16,6 +17,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <deque>
@@ -23,6 +25,7 @@
 #include <print>
 #include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -39,6 +42,9 @@ constexpr uint64_t MS = 1'000'000;
 /// A PTP time in 2026, on a sample boundary.
 constexpr uint64_t T0 = 1'790'000'000ULL * 1'000'000'000ULL;
 Endpoint const GROUP{.address = IPv4Address{239, 69, 7, 8}, .port = 5004};
+/// A unicast sender's receiver, whose RTCP comes from its address.
+Endpoint const PEER{.address = IPv4Address{10, 0, 0, 9}, .port = 5004};
+constexpr uint64_t SECOND = 1000 * MS;
 Grandmaster const GRANDMASTER{.identity = *ieee::eui64_from_string("EC-46-70-FF-FE-10-FF-B0"), .domain = 0};
 
 auto index_at(uint64_t const ptp_ns) -> uint64_t
@@ -114,7 +120,7 @@ class FakeTransport final : public Transport
         {
             held.clear();
             size_t n = 0;
-            while (n < out.size() && !transport.rtp_in.empty()) {
+            while ((n < out.size()) && (!transport.rtp_in.empty())) {
                 held.push_back(std::move(transport.rtp_in.front()));
                 transport.rtp_in.pop_front();
                 out[n++] = {.payload = held.back(), .source = {.address = IPv4Address{10, 0, 0, 1}, .port = 5004}};
@@ -153,7 +159,7 @@ class FakeTransport final : public Transport
         {
             held.clear();
             size_t n = 0;
-            while (n < out.size() && !transport.rtcp_in.empty()) {
+            while ((n < out.size()) && (!transport.rtcp_in.empty())) {
                 held.push_back(std::move(transport.rtcp_in.front()));
                 transport.rtcp_in.pop_front();
                 out[n++] = {.payload = held.back(), .source = {.address = transport.rtcp_source, .port = 5005}};
@@ -250,14 +256,18 @@ auto make_sr(uint32_t const ssrc, uint64_t const ptp_ns) -> std::vector<uint8_t>
 
 /// An SR in the IPMX form (its Info Block says the time field is PTP time) pairing `rtp_timestamp`
 /// with `ptp_ns`.
-auto make_ipmx_sr(uint32_t const ssrc, uint64_t const ptp_ns, uint32_t const rtp_timestamp) -> std::vector<uint8_t>
+auto make_ipmx_sr(
+    uint32_t const ssrc,
+    uint64_t const ptp_ns,
+    uint32_t const rtp_timestamp,
+    std::string_view const ts_refclk = "ptp=IEEE1588-2008:traceable") -> std::vector<uint8_t>
 {
     auto const truncated = padl::rtp::ptp_truncated_from_ns(ptp_ns);
     padl::rtp::SenderInfo info{};
     info.ntp_msw = truncated.seconds;
     info.ntp_lsw = truncated.nanoseconds;
     info.rtp_timestamp = rtp_timestamp;
-    padl::rtp::IpmxInfoBlock const block{.version = 1, .ts_refclk = "ptp=IEEE1588-2008:traceable", .mediaclk = "sender"};
+    padl::rtp::IpmxInfoBlock const block{.version = 1, .ts_refclk = ts_refclk, .mediaclk = "sender"};
     std::vector<uint8_t> extension(padl::rtp::ipmx_info_block_size(block));
     (void)padl::rtp::serialize_ipmx_info_block(block, extension);
     std::array<uint8_t, 256> out{};
@@ -273,22 +283,94 @@ struct SenderRig
     Sender sender{STEREO_L24, {}, transport, "Out"};
     std::unique_ptr<RtcpSession> session;
 
-    SenderRig()
+    explicit SenderRig(
+        RtcpSessionOptions opened = options("bridge@10.0.0.2"),
+        std::optional<uint32_t> const fixed_ssrc = {},
+        Endpoint const& destination = GROUP)
     {
+        (void)sender.set_fixed_ssrc(fixed_ssrc);  // before configure(): never refused
         sender.set_send_offset(0);
         sender.set_grandmaster(GRANDMASTER);
-        (void)sender.configure(Destination{.address = GROUP.address, .port = GROUP.port});
-        session = std::move(*RtcpSession::open_sender(sender, transport, options("bridge@10.0.0.2")));
+        (void)sender.configure(Destination{.address = destination.address, .port = destination.port});
+        session = std::move(*RtcpSession::open_sender(sender, transport, std::move(opened)));
     }
 
     /// Tick the sender for `ms` ms of packets and the session along, from `start`.
     void run(uint64_t const start, uint64_t const ms)
     {
-        for (uint64_t t = start; t <= start + (ms * MS); t += MS) {
+        for (uint64_t t = start; t <= (start + (ms * MS)); t += MS) {
             sender.tick(index_at(t), 0);
             session->tick(t);
         }
     }
+};
+
+/// The events a session's handlers were told, in order.
+struct EventLog
+{
+    std::vector<std::string_view> events;
+
+    /// `opened` with handlers that log here; this must outlive the session.
+    auto handlers(RtcpSessionOptions opened) -> RtcpSessionOptions
+    {
+        opened.on_receiver_report = [this] { events.emplace_back("rr"); };
+        opened.on_bye = [this] { events.emplace_back("bye"); };
+        opened.on_cname_changed = [this] { events.emplace_back("cname"); };
+        opened.on_peer_changed = [this] { events.emplace_back("peer"); };
+        return opened;
+    }
+    /// How many of `event` were told.
+    [[nodiscard]] auto count(std::string_view const event) const -> size_t { return std::ranges::count(events, event); }
+};
+
+/// A compound RR from `reporter` with one block on `ssrc`, its SDES naming `cname`, and a BYE when `bye`.
+auto make_rr(uint32_t const reporter, uint32_t const ssrc, std::string_view const cname, bool const bye = false)
+    -> std::vector<uint8_t>
+{
+    padl::rtp::ReportBlock block{};
+    block.ssrc = ssrc;
+    std::array<uint8_t, 128> out{};
+    padl::rtp::RtcpWriter writer{out};
+    writer.receiver_report(reporter, std::span{&block, 1}).sdes(reporter, cname);
+    if (bye) {
+        writer.bye(reporter);
+    }
+    return {writer.bytes().begin(), writer.bytes().end()};
+}
+
+/// An RR from `reporter` with no report block, its SDES naming `cname`.
+auto make_empty_rr(uint32_t const reporter, std::string_view const cname) -> std::vector<uint8_t>
+{
+    std::array<uint8_t, 128> out{};
+    padl::rtp::RtcpWriter writer{out};
+    writer.receiver_report(reporter).sdes(reporter, cname);
+    return {writer.bytes().begin(), writer.bytes().end()};
+}
+
+/// A rig sending to PEER whose receiver reported once at T0 + 11 ms: its peer present.
+struct UnicastRig
+{
+    EventLog log;
+    SenderRig rig{log.handlers(options("bridge@10.0.0.2", 10 * MS, SenderReports::rfc3550)), {}, PEER};
+    static constexpr uint64_t HEARD = T0 + (11 * MS);
+
+    UnicastRig()
+    {
+        rig.transport.rtcp_source = PEER.address;
+        rig.run(T0, 10);
+        EXPECT_TRUE(rig.session->stats().peer == PeerState::unknown);
+        rig.transport.rtcp_in.push_back(make_rr(0xACE, rig.sender.ssrc(), "listener@10.0.0.9"));
+        rig.session->tick(HEARD);
+        EXPECT_TRUE(rig.session->stats().peer == PeerState::present);
+    }
+    /// The session ticked once a second over (`from`, `to`].
+    void tick_seconds(uint64_t const from, uint64_t const to)
+    {
+        for (uint64_t t = from + SECOND; t <= to; t += SECOND) {
+            rig.session->tick(t);
+        }
+    }
+    [[nodiscard]] auto peer() const -> PeerState { return rig.session->stats().peer; }
 };
 
 }  // namespace
@@ -350,7 +432,7 @@ TEST(aes67_rtcp, a_sender_sends_an_ipmx_sr_and_its_cname)
     EXPECT_EQ(at, time_for(first));
     EXPECT_EQ(sr.info.rtp_timestamp.get(), static_cast<uint32_t>(first));
     EXPECT_TRUE(at > T0);
-    EXPECT_TRUE(at <= T0 + (uint64_t{Sender::FIRST_REPORT_LEAD_US} * 1000) + MS);
+    EXPECT_TRUE(at <= (T0 + (uint64_t{Sender::FIRST_REPORT_LEAD_US} * 1000) + MS));
 
     auto const block = padl::rtp::parse_ipmx_info_block(sr.extension);
     EXPECT_TRUE(block.has_value());
@@ -375,7 +457,7 @@ TEST(aes67_rtcp, a_runs_first_packet_follows_its_sender_report)
     rig.session->tick(T0);
     EXPECT_EQ(rig.transport.log.size(), size_t{1});
     uint32_t const reported = rig.transport.log.at(0).timestamp;
-    for (uint64_t t = T0 + MS; t <= T0 + (30 * MS); t += MS) {
+    for (uint64_t t = T0 + MS; t <= (T0 + (30 * MS)); t += MS) {
         rig.sender.tick(index_at(t), 0);
     }
     EXPECT_TRUE(rig.transport.log.size() > 1);
@@ -387,7 +469,7 @@ TEST(aes67_rtcp, a_runs_first_packet_follows_its_sender_report)
 TEST(aes67_rtcp, a_run_starts_a_lead_after_it_began_whether_or_not_its_report_went)
 {
     SenderRig rig;
-    for (uint64_t t = T0; t <= T0 + (30 * MS); t += MS) {
+    for (uint64_t t = T0; t <= (T0 + (30 * MS)); t += MS) {
         rig.sender.tick(index_at(t), 0);
     }
     auto const first = static_cast<uint32_t>(rig.sender.send_state().first_index);
@@ -395,7 +477,7 @@ TEST(aes67_rtcp, a_run_starts_a_lead_after_it_began_whether_or_not_its_report_we
     EXPECT_FALSE(rig.transport.log.empty() || rig.transport.log.front().rtcp);
     EXPECT_EQ(rig.transport.log.empty() ? 0U : rig.transport.log.front().timestamp, first);
     EXPECT_TRUE(
-        index_at(T0) + 960 - 96 <= rig.sender.send_state().first_index);  // 20 ms at 48 kHz past the newest packet due at T0
+        (index_at(T0) + 960 - 96) <= rig.sender.send_state().first_index);  // 20 ms at 48 kHz past the newest packet due at T0
 }
 
 // A step past the held packet, more than a burst, places it afresh: its SR never names a packet that is not sent
@@ -407,7 +489,7 @@ TEST(aes67_rtcp, a_clock_step_past_the_held_packet_places_it_afresh)
     rig.sender.tick(index_at(T0 + (200 * MS)), 0);  // PTP stepped 200 ms forward
     uint64_t const placed = rig.sender.send_state().first_index;
     EXPECT_TRUE(placed > held);
-    for (uint64_t t = T0 + (201 * MS); t <= T0 + (230 * MS); t += MS) {
+    for (uint64_t t = T0 + (201 * MS); t <= (T0 + (230 * MS)); t += MS) {
         rig.sender.tick(index_at(t), 0);
     }
     EXPECT_FALSE(rig.transport.log.empty());
@@ -439,12 +521,12 @@ TEST(aes67_rtcp, a_session_whose_report_cannot_go_asks_to_wake_later_not_now)
     rig.session->set_timebase(&timebase);
     rig.run(T0, 40);
     timebase.store(padl::mediaclock::Timebase{});  // not running: report_time() has nothing to pair
-    for (uint64_t t = T0 + (41 * MS); t <= T0 + (60 * MS); t += MS) {
+    for (uint64_t t = T0 + (41 * MS); t <= (T0 + (60 * MS)); t += MS) {
         rig.sender.tick(index_at(t), 0);
         rig.session->tick(t);
     }
     auto const wake = rig.session->next_wake_ns(T0 + (60 * MS));
-    EXPECT_TRUE(wake.value_or(0) > T0 + (60 * MS));
+    EXPECT_TRUE(wake.value_or(0) > (T0 + (60 * MS)));
 }
 
 // A session wakes midway through its next SR's window, which opens when the last SR's packet leaves
@@ -455,8 +537,8 @@ TEST(aes67_rtcp, a_sender_session_asks_to_wake_midway_through_its_next_window)
     rig.run(T0, 40);
     auto const wake = rig.session->next_wake_ns(T0 + (40 * MS));
     EXPECT_TRUE(wake.has_value());
-    EXPECT_TRUE(wake.value_or(0) >= T0 + (40 * MS));
-    EXPECT_TRUE(wake.value_or(0) <= T0 + (55 * MS));  // at most one and a half windows ahead
+    EXPECT_TRUE(wake.value_or(0) >= (T0 + (40 * MS)));
+    EXPECT_TRUE(wake.value_or(0) <= (T0 + (55 * MS)));  // at most one and a half windows ahead
 }
 
 // rfc3550: SRs at the cadence's interval, the first packet sent at once, no IPMX declaration; the Info Block stays
@@ -471,7 +553,7 @@ TEST(aes67_rtcp, an_rfc3550_sender_reports_at_its_interval_without_holding_or_de
         std::move(*RtcpSession::open_sender(sender, transport, options("bridge@10.0.0.2", 100 * MS, SenderReports::rfc3550)));
     EXPECT_FALSE(sender.holds_for_reports());
     EXPECT_FALSE(sender.session().value_or(padl::sdp::Session{}).media.at(0).ipmx);
-    for (uint64_t t = T0; t <= T0 + (500 * MS); t += MS) {
+    for (uint64_t t = T0; t <= (T0 + (500 * MS)); t += MS) {
         sender.tick(index_at(t), 0);
         session->tick(t);
     }
@@ -536,7 +618,7 @@ TEST(aes67_rtcp, sender_reports_go_before_their_packets_every_ten_milliseconds)
     rig.run(T0, 120);
     auto const& log = rig.transport.log;
     auto const position = [&](bool const rtcp, uint32_t const timestamp) {
-        auto const it = std::ranges::find_if(log, [&](auto const& e) { return e.rtcp == rtcp && e.timestamp == timestamp; });
+        auto const it = std::ranges::find_if(log, [&](auto const& e) { return (e.rtcp == rtcp) && (e.timestamp == timestamp); });
         return it - log.begin();
     };
     auto const first = static_cast<uint32_t>(rig.sender.send_state().first_index);
@@ -562,16 +644,16 @@ TEST(aes67_rtcp, a_late_session_passes_over_a_report_whose_packet_left)
     SenderRig rig;
     rig.run(T0, 30);
     size_t const before = rig.transport.log.size();
-    for (uint64_t t = T0 + (31 * MS); t <= T0 + (60 * MS); t += MS) {
+    for (uint64_t t = T0 + (31 * MS); t <= (T0 + (60 * MS)); t += MS) {
         rig.sender.tick(index_at(t), 0);
     }
     rig.session->tick(T0 + (60 * MS));
     auto const& log = rig.transport.log;
     EXPECT_TRUE(log.back().rtcp);
-    EXPECT_TRUE(log.size() > before + 1);
+    EXPECT_TRUE(log.size() > (before + 1));
     auto const first = static_cast<uint32_t>(rig.sender.send_state().first_index);
     EXPECT_EQ((log.back().timestamp - first) % 480, uint32_t{0});
-    EXPECT_TRUE(std::ranges::none_of(log, [&](auto const& e) { return !e.rtcp && e.timestamp >= log.back().timestamp; }));
+    EXPECT_TRUE(std::ranges::none_of(log, [&](auto const& e) { return (!e.rtcp) && (e.timestamp >= log.back().timestamp); }));
 }
 
 // VSF TR-10-1 Sections 10.1 and 10.4: an IPMX sender says so in fmtp, and names its own clock without a grandmaster
@@ -600,7 +682,7 @@ TEST(aes67_rtcp, an_sr_names_its_packets_own_time_whatever_the_session_clock_rea
 {
     constexpr uint64_t MEMBER = 1'000'000ULL * 1'000'000'000ULL;  // a timescale near 1970, as Dante's
     SenderRig rig;
-    for (uint64_t t = 0; t <= 30 * MS; t += MS) {
+    for (uint64_t t = 0; t <= (30 * MS); t += MS) {
         rig.sender.tick(index_at(MEMBER + t), 0);
         rig.session->tick(T0 + t);
     }
@@ -619,7 +701,7 @@ TEST(aes67_rtcp, the_info_block_version_follows_the_senders_changes)
     rig.run(T0 + (11 * MS), 30);
     auto const block = info_block_for(rig.transport.rtcp_out.back());
     EXPECT_EQ(block.version, static_cast<uint8_t>(first + 1));
-    EXPECT_TRUE(block.pcm.has_value() && block.pcm->channel_order == std::string_view{"SMPTE2110.(ST)"});
+    EXPECT_TRUE(block.pcm.has_value() && (block.pcm->channel_order == std::string_view{"SMPTE2110.(ST)"}));
 }
 
 TEST(aes67_rtcp, the_default_channel_order_groups_up_to_64_channels)
@@ -666,14 +748,14 @@ TEST(aes67_rtcp, a_paused_sender_says_bye_once_and_reports_again_when_it_sends)
     EXPECT_TRUE(bye.has_value() && bye->bye.has_value() && bye->bye->contains(ssrc));
     EXPECT_FALSE(bye.has_value() && bye->sr.has_value());
     EXPECT_EQ(rig.session->stats().bye_sent, uint64_t{1});
-    for (uint64_t t = T0 + (32 * MS); t <= T0 + (60 * MS); t += MS) {
+    for (uint64_t t = T0 + (32 * MS); t <= (T0 + (60 * MS)); t += MS) {
         rig.session->tick(t);
     }
     EXPECT_EQ(rig.transport.rtcp_out.size(), reported + 1);
 
     // Sending again, under a new SSRC: its SRs, and its BYE when closed.
     rig.run(T0 + (61 * MS), 20);
-    EXPECT_TRUE(rig.transport.rtcp_out.size() >= reported + 2);
+    EXPECT_TRUE(rig.transport.rtcp_out.size() >= (reported + 2));
     EXPECT_NE(rig.sender.ssrc(), ssrc);
     auto const compound = padl::rtp::parse_rtcp(rig.transport.rtcp_out.back());
     auto const* const sr = compound && compound->sr ? &*compound->sr : nullptr;
@@ -690,7 +772,7 @@ TEST(aes67_rtcp, a_large_clock_step_back_onto_the_runs_first_packet_says_no_bye)
     rig.run(T0, 40);
     SendState const before = rig.sender.send_state();
     EXPECT_TRUE(before.sent);
-    EXPECT_TRUE(before.next_index > before.first_index + (uint64_t{Sender::MAX_BURST} * 48));
+    EXPECT_TRUE(before.next_index > (before.first_index + (uint64_t{Sender::MAX_BURST} * 48)));
     // PTP steps back so far that the sender resynchronises to the packet before the run's first: the one it sends
     // leaves next_index on first_index, and the run is still sending.
     uint64_t const first = before.first_index;
@@ -712,8 +794,8 @@ TEST(aes67_rtcp, a_pause_and_resume_between_two_ticks_still_says_bye_for_the_old
     EXPECT_NE(fresh, old);
     size_t const before = rig.transport.rtcp_out.size();
     rig.run(T0 + (32 * MS), 30);
-    EXPECT_TRUE(rig.transport.rtcp_out.size() >= before + 2);
-    if (rig.transport.rtcp_out.size() < before + 2) {
+    EXPECT_TRUE(rig.transport.rtcp_out.size() >= (before + 2));
+    if (rig.transport.rtcp_out.size() < (before + 2)) {
         return;
     }
     auto const bye = padl::rtp::parse_rtcp(rig.transport.rtcp_out[before]);
@@ -767,7 +849,51 @@ TEST(aes67_rtcp, a_sender_measures_the_round_trip_from_a_report_block)
     EXPECT_EQ(stats.remote_cname, std::string{"listener@10.0.0.9"});
     EXPECT_TRUE(stats.rtt_ns.has_value());
     EXPECT_TRUE(*stats.rtt_ns >= 500'000);
-    EXPECT_TRUE(*stats.rtt_ns < 500'000 + 15'259);  // DLSR's resolution
+    EXPECT_TRUE(*stats.rtt_ns < (500'000 + 15'259));  // DLSR's resolution
+}
+
+// RFC 3550 Sections 6.4 to 6.6: each report on its stream is told, its reporter's CNAME only when it changes, and a BYE
+TEST(aes67_rtcp, a_sender_tells_each_report_a_new_cname_and_a_bye)
+{
+    EventLog log;
+    SenderRig rig{log.handlers(options("bridge@10.0.0.2"))};
+    rig.run(T0, 0);
+    for (auto const& [cname, bye] : std::array<std::pair<std::string_view, bool>, 4>{
+             {{"listener@10.0.0.9", false},
+              {"listener@10.0.0.9", false},
+              {"listener@10.0.0.8", false},
+              {"listener@10.0.0.8", true}}}) {
+        rig.transport.rtcp_in.push_back(make_rr(0xACE, rig.sender.ssrc(), cname, bye));
+    }
+    rig.session->tick(T0 + MS);
+    EXPECT_TRUE(log.events == (std::vector<std::string_view>{"cname", "rr", "rr", "cname", "rr", "bye", "rr"}));
+    EXPECT_EQ(rig.session->stats().bye_received, uint64_t{1});
+    EXPECT_EQ(rig.session->stats().remote_cname, std::string{"listener@10.0.0.8"});
+}
+
+// An empty CNAME, as an SDES without a CNAME item parses, is no new CNAME (RFC 3550 Section 6.5.1)
+TEST(aes67_rtcp, an_sdes_without_a_cname_changes_no_cname)
+{
+    EventLog log;
+    SenderRig rig{log.handlers(options("bridge@10.0.0.2"))};
+    rig.run(T0, 0);
+    rig.transport.rtcp_in.push_back(make_rr(0xACE, rig.sender.ssrc(), "listener@10.0.0.9"));
+    rig.transport.rtcp_in.push_back(make_rr(0xACE, rig.sender.ssrc(), ""));
+    rig.session->tick(T0 + MS);
+    EXPECT_TRUE(log.events == (std::vector<std::string_view>{"cname", "rr", "rr"}));
+    EXPECT_EQ(rig.session->stats().remote_cname, std::string{"listener@10.0.0.9"});
+}
+
+// A report on another stream is no report on this one; the RR is told all the same (RFC 3550 Section 6.4.2)
+TEST(aes67_rtcp, a_senders_rr_on_another_stream_is_told_as_an_rr)
+{
+    EventLog log;
+    SenderRig rig{log.handlers(options("bridge@10.0.0.2"))};
+    rig.run(T0, 0);
+    rig.transport.rtcp_in.push_back(make_rr(0xACE, rig.sender.ssrc() + 1, "listener@10.0.0.9"));
+    rig.session->tick(T0 + MS);
+    EXPECT_TRUE(log.events == (std::vector<std::string_view>{"rr"}));
+    EXPECT_EQ(rig.session->stats().remote_ssrc, uint32_t{0});
 }
 
 TEST(aes67_rtcp, a_session_skips_its_own_reports_looped_back)
@@ -847,9 +973,35 @@ TEST(aes67_rtcp, a_receiver_reports_loss_jitter_and_the_last_sr)
 
     // Reset: the counts go, what the remote last reported stays.
     session->reset_stats();
-    EXPECT_TRUE(session->stats().sr_received == 0 && session->stats().rr_sent == 0 && session->stats().bye_received == 0);
+    EXPECT_TRUE((session->stats().sr_received == 0) && (session->stats().rr_sent == 0) && (session->stats().bye_received == 0));
     EXPECT_EQ(session->stats().remote_cname, std::string{"talker@10.0.0.1"});
-    EXPECT_TRUE(session->stats().remote_bye && session->stats().remote_ssrc == 0x5EED);
+    EXPECT_TRUE(session->stats().remote_bye && (session->stats().remote_ssrc == 0x5EED));
+}
+
+// A receiver tells its RRs as they go, its sender's CNAME once, and its BYE
+TEST(aes67_rtcp, a_receiver_tells_its_rrs_its_senders_cname_once_and_its_bye)
+{
+    FakeTransport transport;
+    Receiver receiver{STEREO_L24, {}, transport};
+    EXPECT_TRUE(receiver.configure(stream_session(GROUP)).has_value());
+    EventLog log;
+    auto session = std::move(*RtcpSession::open_receiver(receiver, transport, log.handlers(options("bridge@10.0.0.2", 5 * MS))));
+    uint64_t const base = index_at(T0);
+    for (uint16_t seq = 0; seq < 10; ++seq) {
+        transport.rtp_in.push_back(rtp_packet(seq, base + (uint64_t{seq} * 48)));
+        receiver.drain(base + (uint64_t{seq} * 48) + 48);
+    }
+    session->tick(T0);  // armed
+    transport.rtcp_in.push_back(make_sr(0x5EED, T0 + MS));
+    transport.rtcp_in.push_back(make_sr(0x5EED, T0 + (2 * MS)));
+    session->tick(T0 + (3 * MS));
+    session->tick(T0 + (5 * MS));  // due
+    std::array<uint8_t, 64> out{};
+    padl::rtp::RtcpWriter writer{out};
+    writer.receiver_report(0x5EED).bye(0x5EED);
+    transport.rtcp_in.emplace_back(writer.bytes().begin(), writer.bytes().end());
+    session->tick(T0 + (6 * MS));
+    EXPECT_TRUE(log.events == (std::vector<std::string_view>{"cname", "rr", "rr", "bye"}));
 }
 
 TEST(aes67_rtcp, a_receiver_reads_rtcp_from_its_streams_source_alone)
@@ -957,7 +1109,7 @@ TEST(aes67_rtcp, a_sender_report_pairs_a_domain_index_with_its_ptp_time)
     EXPECT_EQ(moved.version, static_cast<uint8_t>(block.version + 1));
     size_t const sent = rig.transport.rtcp_out.size();
     timebase.store(padl::mediaclock::Timebase{});
-    for (uint64_t t = T0 + (51 * MS); t <= T0 + (80 * MS); t += MS) {
+    for (uint64_t t = T0 + (51 * MS); t <= (T0 + (80 * MS)); t += MS) {
         rig.session->tick(t);
     }
     EXPECT_EQ(rig.transport.rtcp_out.size(), sent);
@@ -969,7 +1121,7 @@ TEST(aes67_rtcp, an_identity_timebase_leaves_the_sender_report_unchanged)
     SenderRig rig;
     auto mapped = std::move(*RtcpSession::open_sender(rig.sender, rig.transport, options("bridge@10.0.0.2")));
     mapped->set_timebase(&timebase);
-    for (uint64_t t = T0; t <= T0 + (30 * MS); t += MS) {
+    for (uint64_t t = T0; t <= (T0 + (30 * MS)); t += MS) {
         rig.sender.tick(index_at(t), 0);
         rig.session->tick(t);
         mapped->tick(t);
@@ -977,7 +1129,7 @@ TEST(aes67_rtcp, an_identity_timebase_leaves_the_sender_report_unchanged)
     auto const& out = rig.transport.rtcp_out;
     EXPECT_TRUE(out.size() >= 2);
     EXPECT_EQ(out.size() % 2, size_t{0});
-    for (size_t i = 0; i + 1 < out.size(); i += 2) {
+    for (size_t i = 0; (i + 1) < out.size(); i += 2) {
         EXPECT_TRUE(out.at(i) == out.at(i + 1));
     }
 }
@@ -1064,6 +1216,40 @@ TEST(aes67_rtcp, a_foreign_domain_input_waits_for_a_sender_report)
     EXPECT_FALSE(receiver.offset().has_value());
     EXPECT_EQ(placed.size(), size_t{1});
     EXPECT_EQ(receiver.receive_state().ssrc, uint32_t{0xBEEF});
+}
+
+// VSF TR-10-1 Section 8.7: the clock an IPMX SR's time is on is the one its Info Block's ts-refclk names, given beside
+// the pair so the handler can check it; a block without one leaves it unset
+TEST(aes67_rtcp, an_ipmx_sr_gives_the_clock_its_info_block_names)
+{
+    FakeTransport transport;
+    Receiver receiver{STEREO_L24, [](uint64_t, uint32_t, std::span<uint8_t const>) {}, transport};
+    receiver.set_sender_clock(true);
+    auto described = stream_session(GROUP);
+    described.media[0].media_clock = padl::sdp::MediaClock::sender();
+    EXPECT_TRUE(receiver.configure(described).has_value());
+    std::vector<std::optional<padl::sdp::PtpReference>> seen;
+    auto opts = options("bridge@10.0.0.2", 5 * MS);
+    RtcpSession* open = nullptr;
+    opts.on_sender_report = [&](SenderReportTime const&) { seen.push_back(open->stats().remote_reference); };
+    auto session = std::move(*RtcpSession::open_receiver(receiver, transport, std::move(opts)));
+    open = session.get();
+    transport.rtp_in.push_back(rtp_packet(0, 0, 0x5EED));
+    receiver.drain(48);  // its SSRC learnt: only its reports count
+    session->tick(T0);
+    transport.rtcp_in.push_back(make_ipmx_sr(0x5EED, T0 + MS, 0, "ptp=IEEE1588-2008:00-1D-C1-FF-FE-10-6C-16:3"));
+    session->tick(T0 + (2 * MS));
+    transport.rtcp_in.push_back(make_ipmx_sr(0x5EED, T0 + (3 * MS), 48, "localmac=00-20-FC-32-2F-40"));
+    session->tick(T0 + (4 * MS));
+    transport.rtcp_in.push_back(make_ipmx_sr(0x5EED, T0 + (5 * MS), 96, ""));
+    session->tick(T0 + (6 * MS));
+
+    auto const gm = statusbar::ieee::eui64_from_string("00-1D-C1-FF-FE-10-6C-16");
+    EXPECT_EQ(seen.size(), size_t{3});
+    EXPECT_TRUE((seen.size() == 3) && seen[0] && seen[0]->same_clock(padl::sdp::PtpReference{.grandmaster = gm, .domain = 3}));
+    EXPECT_TRUE((seen.size() == 3) && seen[1] && (seen[1]->version == padl::sdp::PtpVersion::other) && (!seen[1]->grandmaster));
+    EXPECT_TRUE((seen.size() == 3) && (!seen[2]));
+    EXPECT_FALSE(session->stats().remote_reference.has_value());
 }
 
 TEST(aes67_rtcp, receiver_jitter_follows_rfc_3550_appendix_a8)
@@ -1158,20 +1344,19 @@ TEST(aes67_rtcp, sr_rr_and_bye_round_trip_over_udp_loopback)
 {
     auto transport = UdpTransport::open("lo");
     EXPECT_TRUE(transport.has_value());
-    Endpoint const group{.address = own_group(), .port = 45300};
+    Endpoint const group{.address = own_group(), .port = free_port_pair()};
     Sender sender{STEREO_L24, {}, **transport, "Loop"};
     sender.set_send_offset(0);
     EXPECT_TRUE(sender.configure(Destination{.address = group.address, .port = group.port, .ttl = 1}).has_value());
     Receiver receiver{STEREO_L24, {}, **transport};
-    auto described = *sender.session();
-    described.media[0].source_filter.reset();  // the kernel may pick a routed source, not lo's
+    auto const described = *sender.session();  // its source-filter names the origin: RTP and RTCP must come from it
     if (!receiver.configure(described)) {
         std::println("  skipped: cannot join a group on lo");
         return;
     }
     auto talker = RtcpSession::open_sender(sender, **transport, options("talker@127.0.0.1", 20 * MS));
     auto listener = RtcpSession::open_receiver(receiver, **transport, options("listener@127.0.0.1", 20 * MS));
-    if (!talker || !listener) {
+    if ((!talker) || (!listener)) {
         std::println("  skipped: cannot open RTCP on lo");
         return;
     }
@@ -1196,6 +1381,7 @@ TEST(aes67_rtcp, sr_rr_and_bye_round_trip_over_udp_loopback)
         std::println("  skipped: the host does not route multicast on lo");
         return;
     }
+    EXPECT_TRUE(receiver.receive_state().source == statusbar::ip::parse_ipv4(described.origin_address));
     auto const& received = (*listener)->stats();
     EXPECT_EQ(received.remote_cname, std::string{"talker@127.0.0.1"});
     EXPECT_EQ(received.remote_ssrc, sender.ssrc());
@@ -1207,16 +1393,161 @@ TEST(aes67_rtcp, sr_rr_and_bye_round_trip_over_udp_loopback)
     EXPECT_EQ(reported.remote_cname, std::string{"listener@127.0.0.1"});
     EXPECT_EQ(reported.remote_cumulative_lost, int32_t{0});
     EXPECT_TRUE(reported.rtt_ns.has_value());
-    EXPECT_TRUE(*reported.rtt_ns < 50 * MS);
+    EXPECT_TRUE(*reported.rtt_ns < (50 * MS));
 
     // The listener leaves: the talker receives its BYE.
     (*listener)->close();
-    for (int tries = 0; tries < 100 && (*talker)->stats().bye_received == 0; ++tries) {
+    for (int tries = 0; (tries < 100) && ((*talker)->stats().bye_received == 0); ++tries) {
         (*talker)->on_ready(ptp_now());
         std::this_thread::sleep_for(std::chrono::milliseconds{1});
     }
     EXPECT_EQ((*talker)->stats().bye_received, uint64_t{1});
     EXPECT_TRUE((*talker)->stats().remote_bye);
+}
+
+// A fixed SSRC (SMPTE ST 2022-7) resumes under itself after a pause: no BYE then, its SRs again, and one BYE at close
+TEST(aes67_rtcp, a_paused_fixed_ssrc_says_no_bye_until_the_stream_ends)
+{
+    SenderRig rig{options("bridge@10.0.0.2"), 0x2022'0007U};
+    rig.run(T0, 30);
+    rig.sender.pause();
+    for (uint64_t t = T0 + (31 * MS); t <= (T0 + (60 * MS)); t += MS) {
+        rig.session->tick(t);
+    }
+    EXPECT_EQ(rig.session->stats().bye_sent, uint64_t{0});
+    size_t const paused = rig.transport.rtcp_out.size();
+    rig.run(T0 + (61 * MS), 20);
+    EXPECT_EQ(rig.sender.ssrc(), uint32_t{0x2022'0007U});
+    auto const compound = padl::rtp::parse_rtcp(rig.transport.rtcp_out.back());
+    EXPECT_TRUE((rig.transport.rtcp_out.size() > paused) && compound && compound->sr && (compound->sr->ssrc == 0x2022'0007U));
+    rig.session->close();
+    auto const bye = padl::rtp::parse_rtcp(rig.transport.rtcp_out.back());
+    EXPECT_TRUE(bye.has_value() && bye->bye.has_value() && bye->bye->contains(0x2022'0007U));
+}
+
+//
+// Unicast peer liveness - AES67-2023 Clause 6.3
+//
+
+// A unicast sender's receiver times out after RFC 3550 Section 6.3.5's five 5 s intervals without a report, and is
+// present again with its next one
+TEST(aes67_rtcp, a_unicast_senders_receiver_times_out_after_25_s_without_a_report)
+{
+    UnicastRig unicast;
+    unicast.tick_seconds(UnicastRig::HEARD, UnicastRig::HEARD + RtcpSession::PEER_TIMEOUT_NS - SECOND);
+    EXPECT_TRUE(unicast.peer() == PeerState::present);
+    unicast.rig.session->tick(UnicastRig::HEARD + RtcpSession::PEER_TIMEOUT_NS);
+    EXPECT_TRUE(unicast.peer() == PeerState::timed_out);
+    unicast.rig.transport.rtcp_in.push_back(make_empty_rr(0xACE, "listener@10.0.0.9"));
+    unicast.rig.session->tick(UnicastRig::HEARD + RtcpSession::PEER_TIMEOUT_NS + SECOND);
+    EXPECT_TRUE(unicast.peer() == PeerState::present);
+    EXPECT_EQ(unicast.log.count("peer"), size_t{3});
+    EXPECT_EQ(RtcpSession::PEER_TIMEOUT_NS, 25 * SECOND);
+}
+
+// Its BYE says it left (RFC 3550 Section 6.6); its host's own stream's SR and BYE, and another host's report or BYE,
+// say nothing of it; a report from its address with no block (a new session there) brings it back
+TEST(aes67_rtcp, a_unicast_senders_receiver_leaves_with_its_bye_and_returns_with_its_next_rr)
+{
+    UnicastRig unicast;
+    auto& rig = unicast.rig;
+    rig.transport.rtcp_in.push_back(make_sr(0xBEEF, T0));
+    rig.transport.rtcp_in.push_back(make_rr(0xBEEF, 7, "talker@10.0.0.9", true));  // its own stream's BYE
+    rig.session->tick(UnicastRig::HEARD + MS);
+    EXPECT_TRUE(unicast.peer() == PeerState::present);
+    rig.transport.rtcp_source = IPv4Address{10, 0, 0, 66};
+    rig.transport.rtcp_in.push_back(make_rr(0xACE, rig.sender.ssrc(), "listener@10.0.0.66", true));
+    rig.session->tick(UnicastRig::HEARD + (2 * MS));
+    EXPECT_TRUE(unicast.peer() == PeerState::present);
+    rig.transport.rtcp_source = PEER.address;
+    rig.transport.rtcp_in.push_back(make_rr(0xACE, rig.sender.ssrc(), "listener@10.0.0.9", true));
+    rig.session->tick(UnicastRig::HEARD + (3 * MS));
+    EXPECT_TRUE(unicast.peer() == PeerState::left);
+    rig.transport.rtcp_source = IPv4Address{10, 0, 0, 66};
+    rig.transport.rtcp_in.push_back(make_empty_rr(0xF00, "other@10.0.0.66"));
+    rig.session->tick(UnicastRig::HEARD + (4 * MS));
+    EXPECT_TRUE(unicast.peer() == PeerState::left);
+    rig.transport.rtcp_source = PEER.address;
+    rig.transport.rtcp_in.push_back(make_empty_rr(0xACF, "listener@10.0.0.9"));
+    rig.session->tick(UnicastRig::HEARD + (5 * MS));
+    EXPECT_TRUE(unicast.peer() == PeerState::present);
+
+    // That new session leaves before it reported on the stream: its BYE names the SSRC it reported under.
+    std::array<uint8_t, 128> out{};
+    padl::rtp::RtcpWriter writer{out};
+    writer.receiver_report(0xACF).sdes(0xACF, "listener@10.0.0.9").bye(0xACF);
+    rig.transport.rtcp_in.emplace_back(writer.bytes().begin(), writer.bytes().end());
+    rig.session->tick(UnicastRig::HEARD + (6 * MS));
+    EXPECT_TRUE(unicast.peer() == PeerState::left);
+}
+
+// A sender that is not sending expects no report, and a PTP step (a new grandmaster) is no silence
+TEST(aes67_rtcp, a_unicast_sender_counts_no_silence_while_paused_or_across_a_ptp_step)
+{
+    UnicastRig unicast;
+    auto& rig = unicast.rig;
+    rig.sender.pause();
+    rig.session->tick(UnicastRig::HEARD + MS);  // its BYE: not sending
+    unicast.tick_seconds(UnicastRig::HEARD + MS, UnicastRig::HEARD + (60 * SECOND));
+    EXPECT_TRUE(unicast.peer() == PeerState::present);
+    uint64_t const resumed = UnicastRig::HEARD + (61 * SECOND);
+    rig.run(resumed, 10);
+    uint64_t const stepped = resumed + (3600 * SECOND);
+    rig.session->tick(stepped);                              // counts MAX_SILENT_STEP_NS, not an hour
+    unicast.tick_seconds(stepped, stepped + (10 * SECOND));  // about 2 s were silent before the step
+    EXPECT_TRUE(unicast.peer() == PeerState::present);
+    unicast.tick_seconds(stepped + (10 * SECOND), stepped + RtcpSession::PEER_TIMEOUT_NS);
+    EXPECT_TRUE(unicast.peer() == PeerState::timed_out);
+}
+
+// A group's session has no one peer: reports and BYEs leave it unknown
+TEST(aes67_rtcp, a_multicast_session_has_no_peer)
+{
+    EventLog log;
+    SenderRig rig{log.handlers(options("bridge@10.0.0.2", 10 * MS, SenderReports::rfc3550))};
+    rig.run(T0, 10);
+    rig.transport.rtcp_in.push_back(make_rr(0xACE, rig.sender.ssrc(), "listener@10.0.0.9"));
+    rig.session->tick(T0 + (11 * MS));
+    rig.transport.rtcp_in.push_back(make_rr(0xACE, rig.sender.ssrc(), "listener@10.0.0.9", true));
+    rig.session->tick(T0 + (12 * MS));
+    for (uint64_t t = T0 + SECOND; t <= (T0 + (60 * SECOND)); t += SECOND) {
+        rig.session->tick(t);
+    }
+    EXPECT_TRUE(rig.session->stats().peer == PeerState::unknown);
+    EXPECT_EQ(log.count("peer"), size_t{0});
+    EXPECT_EQ(rig.session->stats().bye_received, uint64_t{1});
+}
+
+// A unicast receiver's sender (a Clause 8.5.2 offer) is present on its SRs, times out without them and leaves with its
+// BYE
+TEST(aes67_rtcp, a_unicast_receivers_sender_is_present_on_its_srs_and_leaves_with_its_bye)
+{
+    FakeTransport transport;
+    Receiver receiver{STEREO_L24, {}, transport};
+    EXPECT_TRUE(receiver.configure(stream_session(Endpoint{.address = IPv4Address{10, 0, 0, 1}, .port = 5004})).has_value());
+    EventLog log;
+    auto session =
+        std::move(*RtcpSession::open_receiver(receiver, transport, log.handlers(options("bridge@10.0.0.2", 5 * SECOND))));
+    EXPECT_TRUE(transport.opened[0].destination == (Endpoint{.address = IPv4Address{10, 0, 0, 1}, .port = 5005}));
+    transport.rtcp_in.push_back(make_sr(0x5EED, T0));
+    session->tick(T0);
+    EXPECT_TRUE(session->stats().peer == PeerState::present);
+    for (uint64_t t = T0 + (5 * SECOND); t < (T0 + RtcpSession::PEER_TIMEOUT_NS); t += 5 * SECOND) {
+        session->tick(t);
+    }
+    EXPECT_TRUE(session->stats().peer == PeerState::present);
+    session->tick(T0 + RtcpSession::PEER_TIMEOUT_NS);
+    EXPECT_TRUE(session->stats().peer == PeerState::timed_out);
+    transport.rtcp_in.push_back(make_sr(0x5EED, T0 + RtcpSession::PEER_TIMEOUT_NS));
+    session->tick(T0 + RtcpSession::PEER_TIMEOUT_NS + SECOND);
+    EXPECT_TRUE(session->stats().peer == PeerState::present);
+    std::array<uint8_t, 64> out{};
+    padl::rtp::RtcpWriter writer{out};
+    writer.receiver_report(0x5EED).bye(0x5EED);
+    transport.rtcp_in.emplace_back(writer.bytes().begin(), writer.bytes().end());
+    session->tick(T0 + RtcpSession::PEER_TIMEOUT_NS + (2 * SECOND));
+    EXPECT_TRUE(session->stats().peer == PeerState::left);
+    EXPECT_EQ(log.count("peer"), size_t{4});
 }
 
 TEST_MAIN(padl_aes67, aes67_rtcp_test)

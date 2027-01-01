@@ -4,6 +4,7 @@
 # it through and tag the built image accordingly.
 ARG DEBIAN_VERSION=trixie
 FROM docker.io/library/debian:${DEBIAN_VERSION}
+ARG DEBIAN_VERSION
 
 # STATUSBAR_TOOLCHAIN selects which C++ compiler the image is provisioned for.
 # The container-build scripts pass it through and include it in the image tag.
@@ -21,7 +22,11 @@ FROM docker.io/library/debian:${DEBIAN_VERSION}
 # clang present for that one object.
 ARG STATUSBAR_TOOLCHAIN=clang
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN if [ "$DEBIAN_VERSION" = "trixie" ]; then \
+      echo "deb http://deb.debian.org/debian trixie-backports main" \
+        > /etc/apt/sources.list.d/backports.list ; \
+    fi \
+ && apt-get update && apt-get install -y --no-install-recommends \
     clang clang-tools lld \
     libc++-dev libc++abi-dev libclang-rt-dev \
     cmake ninja-build ccache pkg-config \
@@ -32,6 +37,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
          apt-get install -y --no-install-recommends g++-16 \
          && update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-16 100 \
               --slave /usr/bin/g++ g++ /usr/bin/g++-16 ; \
+       fi \
+    && if [ "$DEBIAN_VERSION" = "trixie" ]; then \
+         apt-get install -y --no-install-recommends -t trixie-backports linux-libc-dev ; \
        fi \
     && rm -rf /var/lib/apt/lists/*
 

@@ -114,20 +114,42 @@ the module overview in [AES67_MODULE.md](AES67_MODULE.md).
   without one, 0: untimed, so every frame goes at once and a lead has no effect) until
   `set_launch_lead_ns()` puts a lead in force, then departure plus lead, never earlier than the last
   time committed (`net::LaunchOrder`: igc's queue is a FIFO; the last time a second or more ahead of
-  now is a clock step; a time already past at commit, an overrunning tick, goes at once and is
-  counted, as are holds and steps, in `launch_clock().order()`); `clear_launch_lead()` is now again.
+  now is a clock step); `clear_launch_lead()` is now again. The clock is read at the tick's start
+  for the ordering: a frame whose time had passed by then goes at once and counts late, as do holds
+  and steps, in `launch_clock().order()`. A frame on time then but handed to the NIC after its time
+  also leaves untimed: after a kick (`tx_flush`) the kernel accepted (`XdpSocketStats::tx_kicks()`
+  moved), the clock is read once more if such a frame is held and each whose time is before it
+  counts late in `launch_clock().kick_check()` (`net::LaunchKickCheck`). That reading is a lower
+  bound of when a zero-copy NIC has the frames (the driver posts them later, from NAPI), so the
+  check can miss a late frame; in copy mode the kick sends them itself. A commit the ring refuses is
+  withdrawn from both; a kick refused or skipped leaves its frames for the next. A busy-polled
+  zero-copy queue is not kicked (its NAPI thread sends), so there the check at the commit is all.
   An untimed send (a tick without a time) goes at now. RTCP and SAP go by kernel sockets,
   never through the socket.
+- `XdpTransportOptions::launch_window` (core's `net::LaunchWindow`, as `net::LaunchStamper` applies it)
+  is what the caller knows of its driver's queue.
+  `horizon_ns` bounds how far past the tick's PHC reading a time may lie: a frame the ordering holds
+  further ahead (the PHC stepped back by less than `LaunchOrder::STEP_NS`) is withdrawn and counted in
+  `launch_clock().out_of_window()`. With `send_untimed` (a driver that sends a frame without a launch
+  time at once, behind the frames before it) that frame goes untimed, as do frames with no lead in
+  force, no departure or no reading, and frames late at their commit; without it the frame is dropped
+  (`refused()`). The default, no horizon and every frame timed, is igc's FIFO.
+- A kick refused with `ENETDOWN` (no carrier) puts `launch_clock().link_down()`: every frame is then
+  dropped and its UMEM frame freed (`withheld()`) until a kick goes through. The frames committed
+  before the refusal stay pending and are kicked again each tick, so the first kick after the carrier
+  returns ends the hold, and no backlog of frames timed before the outage reaches the NIC.
 - The lead moves the wire time only: the packet leaves at departure plus lead, free of the sending
   CPU's jitter, while its timestamp and the receiver's placement are unchanged, so launch time
   changes no latency; it lets a receiver's link offset cover the lead plus the network transit
   instead of the sender's jitter as well (AES67-2023 Clause 7.4). A lead of 0 would be past when
-  the tick commits the frame (the NIC sends at once, as without launch time), so the lead is a
-  whole tick or more.
+  the tick commits the frame (the NIC sends at once, as without launch time), so the lead must cover
+  the time from a frame's departure to the tick's kick plus the driver's posting; under a tick is fine
+  where the host kicks early enough, and a frame that misses is counted late.
 - The NIC honours the time only with the socket's queue in launch-time mode:
-  `XdpTransport::settle_launch_time(interface, mode)` lays core's mqprio root
+  `XdpTransport::settle_launch_time(interface, mode)` installs core's mqprio root
   (`LAUNCH_TIME_QDISC_MAJOR`, every priority mapped away from `QUEUE`) with an offloaded etf on the
-  socket's queue (`net::tc::settle_launch_time_queue`). On igc the first etf and the removal of the
+  socket's queue (`net::tc::settle_launch_time_queue`, over a client of its own from
+  `net::tc::with_interface_tc`). On igc the first etf and the removal of the
   last each reset the adapter (its PHC time is kept across the reset, `igc_ptp_time_restore`), so a
   host settles it once, before anything streams, and pauses launch time by clearing the lead, not by
   removing the etf. Stock igc estimates its cycle from CLOCK_TAI, so on it that holds only while the
@@ -135,7 +157,7 @@ the module overview in [AES67_MODULE.md](AES67_MODULE.md).
   has run on an igc yet.
 - `launch_time_queue(tx_queues)` also puts PTP event traffic on `PTP_QUEUE` (2) with 4 TX queues or
   more (`net::tc::PTP_PRIORITY`, ptp4l's `socket_priority 7`), queue 1 idle and the rest on queue 3,
-  as an SR shaper lays them, and keeps its root without launch time: `off` lays the root (a host
+  as an SR shaper assigns them, and keeps its root without launch time: `off` installs the root (a host
   without launch time calls it before the socket opens) and removes only the etf. That default
   order assumes the lowest queue has the highest priority, as on igb and igc (I210 Datasheet Section
   7.2.7.4); an mqprio root of another handle goes first.
@@ -144,4 +166,4 @@ the module overview in [AES67_MODULE.md](AES67_MODULE.md).
   mode, layout)`, and the same queue as `XdpTransportOptions::queue` to `open()`. For a NIC that does
   not rank queue 0 highest (ice, whose queues weigh the same), the socket on the top queue, PTP below it
   and the rest below that (`net::tc::LaunchTimeQueue::rest_below`); a PTP queue that leaves no queue
-  beyond it is dropped (`ptp_queue_fits()`). `QUEUE` and `PTP_QUEUE` are the layout's defaults.
+  beyond it is dropped (`net::tc::fit_ptp_queue()`). `QUEUE` and `PTP_QUEUE` are the layout's defaults.
