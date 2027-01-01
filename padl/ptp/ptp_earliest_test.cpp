@@ -20,6 +20,15 @@ namespace {
 using Clock = OrdinaryClock<EarliestEstimator>;
 using Net = Network<Clock>;
 
+/// Steps the network until something is so, for at most so many seconds.
+void run_until(Net& net, double const seconds, auto const& is_done)
+{
+    double const end = net.seconds() + seconds;
+    while ((!is_done()) && (net.seconds() < end)) {
+        net.step();
+    }
+}
+
 }  // namespace
 
 TEST(ptp_earliest, it_follows_to_a_small_part_of_the_jitter)
@@ -170,10 +179,31 @@ TEST(ptp_earliest, it_does_not_lock_without_the_path_delay_of_a_master_that_answ
         }
         (void)net.add(0, 2'500'000, false, EPOCH);
         auto& follower = net.add(20, 2'500'000, true);
-        while ((!net.is_valid(follower)) && (net.seconds() < 60)) {
-            net.step();
-        }
+        run_until(net, 60, [&] { return net.is_valid(follower); });
         EXPECT_TRUE(std::abs(follower.clock.path_delay() - 5'000'000) < 100'000);
+    }
+}
+
+TEST(ptp_earliest, it_locks_soon_on_a_quiet_network_and_later_on_another)
+{
+    struct Case
+    {
+        double jitter_ns;
+        double seconds;   // from following a master to lock, at most
+        double error_ns;  // then
+    };
+    for (auto const& [jitter_ns, seconds, error_ns] :
+         {Case{.jitter_ns = 50e3, .seconds = 5, .error_ns = 150e3}, Case{.jitter_ns = 2e6, .seconds = 10, .error_ns = 1.5e6}}) {
+        for (uint32_t seed = 1; seed <= 40; ++seed) {
+            Net net{{.jitter_ns = jitter_ns}, seed};
+            (void)net.add(0, 50'000, false, EPOCH);
+            auto& follower = net.add(-40, 50'000, true);
+            run_until(net, 30, [&] { return follower.clock.state() == PortState::follower; });
+            double const start = net.seconds();
+            run_until(net, 30, [&] { return net.is_valid(follower); });
+            EXPECT_TRUE((net.seconds() - start) < seconds);
+            EXPECT_TRUE(net.error_of(follower, static_cast<double>(EPOCH)) < error_ns);
+        }
     }
 }
 
@@ -226,8 +256,9 @@ struct Steady
     EarliestEstimator estimator{TimeMap{}};
     int64_t now{NS_PER_SECOND};
     int64_t step{0};
+    int64_t ppm{50};  ///< how fast it is
 
-    [[nodiscard]] auto ptp() const -> int64_t { return EPOCH + now + (now / 20'000) + step; }  // 50 ppm fast
+    [[nodiscard]] auto ptp() const -> int64_t { return EPOCH + now + ((now * ppm) / 1'000'000) + step; }
     void run(int const syncs)
     {
         for (int i = 0; i < syncs; ++i, now += INTERVAL) {
@@ -238,7 +269,7 @@ struct Steady
             }
         }
     }
-    [[nodiscard]] auto rate_error() const -> int64_t { return std::abs(estimator.map().parts_per_billion() - 50'000); }
+    [[nodiscard]] auto rate_error() const -> int64_t { return std::abs(estimator.map().parts_per_billion() - (ppm * 1000)); }
 };
 
 }  // namespace
@@ -259,6 +290,106 @@ TEST(ptp_earliest, a_step_of_the_master_does_not_spoil_the_path_delay)
             EXPECT_TRUE(master.estimator.is_locked());
             EXPECT_TRUE(std::abs(master.estimator.map().at(master.now) - master.ptp()) < 500'000);
         }
+    }
+}
+
+TEST(ptp_earliest, a_step_while_it_is_locking_does_not_spoil_the_path_delay)
+{
+    for (int64_t const step : {-15'000'000, -3'000'000, 3'000'000, 30'000'000}) {
+        for (int syncs = 1; syncs < 48; ++syncs) {
+            Steady master;
+            master.run(syncs);
+            master.step = step;
+            master.run(8 * 12);
+            EXPECT_TRUE(master.estimator.is_locked());
+            EXPECT_TRUE(std::abs(master.estimator.path_delay() - Steady::DELAY) < 500'000);
+            EXPECT_TRUE(std::abs(master.estimator.map().at(master.now) - master.ptp()) < 500'000);
+        }
+    }
+}
+
+TEST(ptp_earliest, a_late_first_sync_does_not_show_once_it_is_locked)
+{
+    for (int64_t const late : {100'000, 1'000'000, 1'900'000}) {
+        Steady master;
+        (void)master.estimator.on_sync(master.ptp() - Steady::DELAY - late, master.now);
+        master.now += Steady::INTERVAL;
+        for (int i = 0; i < 60; ++i) {
+            master.run(3);
+            bool const is_near = std::abs(master.estimator.map().at(master.now) - master.ptp()) < 100'000;
+            EXPECT_TRUE(is_near || (!master.estimator.is_locked()));
+        }
+        EXPECT_TRUE(master.estimator.is_locked());
+    }
+}
+
+TEST(ptp_earliest, syncs_a_second_apart_do_not_show_that_a_network_is_quiet)
+{
+    Steady master;
+    for (int i = 0; i < 4; ++i, master.now += NS_PER_SECOND) {
+        (void)master.estimator.on_sync(master.ptp() - Steady::DELAY, master.now);
+        master.estimator.on_delay(master.ptp() + Steady::DELAY, master.now);
+        EXPECT_FALSE(master.estimator.is_locked());
+    }
+    master.run(3 * 8);
+    EXPECT_TRUE(master.estimator.is_locked());
+}
+
+TEST(ptp_earliest, an_answer_from_before_a_step_does_not_spoil_the_path_delay)
+{
+    for (int syncs = 1; syncs < 24; ++syncs) {
+        Steady master;
+        master.run(960);
+        int64_t const sent = master.now;
+        int64_t const received = master.ptp() + Steady::DELAY;
+        master.now += Steady::INTERVAL;
+        master.step = 30'000'000;
+        master.run(syncs);
+        master.estimator.on_delay(received, sent);
+        for (int i = 0; i < 60; ++i) {
+            master.run(3);
+            bool const is_near = std::abs(master.estimator.path_delay() - Steady::DELAY) < 500'000;
+            EXPECT_TRUE(is_near || (!master.estimator.is_locked()));
+        }
+        EXPECT_TRUE(master.estimator.is_locked());
+    }
+}
+
+TEST(ptp_earliest, an_answer_from_before_a_small_step_does_not_spoil_a_first_lock)
+{
+    for (int64_t const step : {3'000'000, 5'000'000, 10'000'000, 15'000'000}) {
+        for (int i = 0; i < (40 * 12); ++i) {
+            Steady master;
+            master.run(1 + (i / 12));
+            int64_t const sent = master.now;
+            int64_t const received = master.ptp() + Steady::DELAY;
+            master.now += Steady::INTERVAL;
+            master.step = step;
+            master.run(1 + (i % 12));
+            master.estimator.on_delay(received, sent);
+            bool is_near = true;
+            for (int k = 0; k < 40; ++k) {
+                master.run(3);
+                int64_t const error = std::abs(master.estimator.path_delay() - Steady::DELAY);
+                is_near = is_near && ((error < 500'000) || (!master.estimator.is_locked()));
+            }
+            EXPECT_TRUE(is_near && master.estimator.is_locked());
+        }
+    }
+}
+
+TEST(ptp_earliest, a_master_of_another_rate_is_followed_closely_from_the_first_lock)
+{
+    for (int64_t const ppm : {-200, -100, -50, 50, 100, 200}) {
+        Steady master{.ppm = ppm};
+        for (int i = 0; i < 60; ++i) {
+            master.run(3);
+            bool const is_delay_near = std::abs(master.estimator.path_delay() - Steady::DELAY) < 75'000;
+            bool const is_time_near = std::abs(master.estimator.map().at(master.now) - master.ptp()) < 100'000;
+            bool const is_near = is_delay_near && is_time_near && (master.rate_error() < 60'000);
+            EXPECT_TRUE(is_near || (!master.estimator.is_locked()));
+        }
+        EXPECT_TRUE(master.estimator.is_locked());
     }
 }
 
@@ -322,7 +453,7 @@ TEST(ptp_earliest, a_master_with_another_time_is_followed_afresh)
     net.run(30);
     EXPECT_TRUE((follower.clock.grandmaster() == identity(2)) && (net.worst(second, follower, 5) < 50'000));
     best.is_up = true;
-    net.run(6);
+    run_until(net, 8, [&] { return !net.is_valid(follower); });
     EXPECT_TRUE((follower.clock.grandmaster() == identity(1)) && (!net.is_valid(follower)));
     net.run(12);  // its speed is not learnt from the jump
     EXPECT_TRUE(net.worst(best, follower, 5) < 20'000);

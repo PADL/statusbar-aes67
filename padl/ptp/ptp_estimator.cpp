@@ -216,12 +216,15 @@ constexpr int64_t WINDOW = SECOND;
 constexpr int64_t WINDOW_STEP = 20'000'000;
 constexpr int64_t LOCK_ERROR = 2'000'000;
 constexpr int FAST_UPDATES = 20;
-constexpr int LOCK_UPDATES = 6;
-constexpr size_t LOCK_DELAYS = 3;
-constexpr int LATE_WINDOWS = 3;         // in a row are not late: the master's time was stepped back
-constexpr int STEP_WINDOWS = 5;         // in a row with too great an error: the master's time was stepped
-constexpr int GOOD_WINDOWS = 20;        // in a row, after which an error no longer shows in the rate
-constexpr int UNANSWERED_REQUESTS = 8;  // before locking without a path delay
+constexpr int LOCK_UPDATES = 5;
+constexpr int LOCK_DELAYS = 2;
+constexpr int64_t QUIET_ERROR = 250'000;  // a network is quiet if no Sync of a window is further out
+constexpr int QUIET_WINDOWS = 2;          // in a row, which are enough to lock
+constexpr int QUIET_SYNCS = 3;            // in a window, or its jitter isn't known
+constexpr int LATE_WINDOWS = 3;           // in a row are not late: the master's time was stepped back
+constexpr int STEP_WINDOWS = 5;           // in a row with too great an error: the master's time was stepped
+constexpr int GOOD_WINDOWS = 20;          // in a row, after which an error no longer shows in the rate
+constexpr int UNANSWERED_REQUESTS = 8;    // before locking without a path delay
 constexpr int32_t MAX_EARLIEST_RATE = static_cast<int32_t>((int64_t{1} << TimeMap::RATE_BITS) / 2000);  // 500 ppm
 
 /// The loop's gains for a second between updates, in units of 2^-24. They are the most allowed at first, and
@@ -236,6 +239,7 @@ struct Gains
     int64_t rate;
 };
 constexpr Gains FAST{.time = Gains::MAX_TIME, .rate = Gains::MAX_RATE};
+constexpr int64_t QUIET_RATE = (Gains::MAX_TIME * 3) / 4;  // on a quiet network, where an error is mostly of the rate
 constexpr Gains SLOW{.time = 2'108'287, .rate = 66'234};
 
 }  // namespace
@@ -245,11 +249,13 @@ void EarliestEstimator::change_master() noexcept
     has_window_ = false;
     late_count_ = 0;
     trip_count_ = 0;
+    answer_count_ = 0;
     drop_trips();
     request_count_ = 0;
     if (!is_locked_) {
         map_.rate = locked_rate_;
         update_count_ = 0;
+        quiet_count_ = 0;
         good_count_ = 0;
         bad_count_ = 0;
     }
@@ -283,6 +289,7 @@ auto EarliestEstimator::begin(int64_t const origin, int64_t const arrival) noexc
         return false;
     }
     map_ = TimeMap{.local = arrival, .ptp = origin, .rate = locked_rate_};
+    trips_start_ = arrival;
     update_count_ = 1;
     delay_ = 0;
     return true;
@@ -293,6 +300,8 @@ void EarliestEstimator::open_window(int64_t const arrival) noexcept
     has_window_ = true;
     window_start_ = arrival;
     earliest_ = NOT_SEEN;
+    furthest_ = 0;
+    sync_count_ = 0;
 }
 
 auto EarliestEstimator::on_sync(int64_t const origin, int64_t const arrival) noexcept -> bool
@@ -300,6 +309,8 @@ auto EarliestEstimator::on_sync(int64_t const origin, int64_t const arrival) noe
     bool const is_new = (!has_window_) && begin(origin, arrival);
     int64_t const error = origin - map_.at(arrival);
     earliest_ = std::max(earliest_, error);
+    furthest_ = std::max(furthest_, magnitude(error));
+    ++sync_count_;
     bool const is_followed = ((arrival - window_start_) >= WINDOW) && end_window(arrival);
     bool const is_near = magnitude(error) < WINDOW_STEP;  // else it was stepped since the earliest
     return is_new || (is_followed && is_near);
@@ -307,17 +318,26 @@ auto EarliestEstimator::on_sync(int64_t const origin, int64_t const arrival) noe
 
 auto EarliestEstimator::is_settled() const noexcept -> bool
 {
-    bool const has_delay = (trip_count_ >= LOCK_DELAYS) || (request_count_ >= UNANSWERED_REQUESTS);
-    return (update_count_ >= LOCK_UPDATES) && has_delay;
+    bool const has_delay = (answer_count_ >= LOCK_DELAYS) || (request_count_ >= UNANSWERED_REQUESTS);
+    bool const is_steady = (update_count_ >= LOCK_UPDATES) || (quiet_count_ >= QUIET_WINDOWS);
+    return is_steady && has_delay;
+}
+
+/// Counts the windows in a row in which every Sync was close to the map.
+void EarliestEstimator::count_quiet() noexcept
+{
+    bool const is_quiet = (!is_first_window()) && (sync_count_ >= QUIET_SYNCS) && (furthest_ < QUIET_ERROR);
+    quiet_count_ = is_quiet ? (quiet_count_ + 1) : 0;
 }
 
 /// Counts the windows in a row that were good, or that were not.
-void EarliestEstimator::count(int64_t const error) noexcept
+void EarliestEstimator::count(int64_t const arrival, int64_t const error) noexcept
 {
     bool const is_good = magnitude(error) < LOCK_ERROR;
     good_count_ = is_good ? std::min(good_count_ + 1, GOOD_WINDOWS) : 0;
     bad_count_ = is_good ? 0 : (bad_count_ + 1);
     if (!is_good) {
+        trips_start_ = arrival;  // one sent before a step is not to be compared with the map after it
         drop_trips();
     }
 }
@@ -338,7 +358,8 @@ auto EarliestEstimator::is_late(int64_t const error) noexcept -> bool
 auto EarliestEstimator::end_window(int64_t const arrival) noexcept -> bool
 {
     last_error_ = earliest_;
-    count(last_error_);
+    count(arrival, last_error_);
+    count_quiet();
     if (is_late(last_error_)) {
         open_window(arrival);  // nothing to go by, so coast
         return false;
@@ -355,9 +376,22 @@ auto EarliestEstimator::end_window(int64_t const arrival) noexcept -> bool
 void EarliestEstimator::follow(int64_t const arrival, int64_t const error) noexcept
 {
     keep_rate();
-    use_trips();
     steer(arrival, error);
+    use_trips();
     is_locked_ = (magnitude(error) < LOCK_ERROR) && (is_locked_ || is_settled());
+}
+
+/// How much of a window's error is put down to the rate, over a window of so many ms.
+auto EarliestEstimator::rate_gain(int64_t const ms) const noexcept -> int64_t
+{
+    if (is_first_window()) {
+        return 0;
+    }
+    if ((quiet_count_ > 0) && (update_count_ < LOCK_UPDATES)) {
+        return (QUIET_RATE * 1000) / ms;
+    }
+    Gains const& gains = (update_count_ < FAST_UPDATES) ? FAST : SLOW;
+    return std::min((gains.rate * ms) / 1000, Gains::MAX_RATE);
 }
 
 void EarliestEstimator::steer(int64_t const arrival, int64_t const error) noexcept
@@ -365,9 +399,8 @@ void EarliestEstimator::steer(int64_t const arrival, int64_t const error) noexce
     Gains const& gains = (update_count_ < FAST_UPDATES) ? FAST : SLOW;
     int64_t const ms = std::min(arrival - window_start_, MAX_GAP) / 1'000'000;
     int64_t const time_gain = std::min((gains.time * ms) / 1000, Gains::MAX_TIME);
-    int64_t const rate_gain = std::min((gains.rate * ms) / 1000, Gains::MAX_RATE);
     constexpr int64_t SCALE = int64_t{1} << (TimeMap::RATE_BITS - Gains::BITS);
-    int64_t const rate = map_.rate + ((error * rate_gain * SCALE) / SECOND);
+    int64_t const rate = map_.rate + ((error * rate_gain(ms) * SCALE) / SECOND);
     map_ = TimeMap{
         .local = arrival,
         .ptp = map_.at(arrival) + ((error * time_gain) / Gains::MAX_TIME),
@@ -379,7 +412,7 @@ void EarliestEstimator::steer(int64_t const arrival, int64_t const error) noexce
 
 void EarliestEstimator::on_delay(int64_t const received, int64_t const sent) noexcept
 {
-    if (!can_measure()) {
+    if ((!can_measure()) || (sent < trips_start_)) {
         return;
     }
     // the round trip, as the map is itself behind by the delay from the master
@@ -388,36 +421,40 @@ void EarliestEstimator::on_delay(int64_t const received, int64_t const sent) noe
         return;
     }
     request_count_ = 0;  // it does answer
-    if (update_count_ >= LOCK_UPDATES) {
-        auto const measured = static_cast<int32_t>(trip);
-        new_trip_ = std::min(new_trip_.value_or(measured), measured);
+    bool const is_shortest = (received - sent) < (new_trips_.received - new_trips_.sent);
+    if ((new_trips_.count == 0) || is_shortest) {
+        new_trips_.received = received;
+        new_trips_.sent = sent;
     }
+    ++new_trips_.count;
 }
 
 void EarliestEstimator::drop_trips() noexcept
 {
-    new_trip_.reset();
-    held_trip_.reset();
+    new_trips_ = {};
+    held_trips_ = {};
 }
 
-/// Uses a trip only once the window after it agrees with the map too: the master's time may have been
-/// stepped back before it answered, which the window that it came in need not show.
+/// Uses trips only once the window after them agrees with the map too: the master's time may have been
+/// stepped back before it answered, which the window that they came in need not show. By then the map has
+/// been corrected twice since, so the trip is measured by it again.
 void EarliestEstimator::use_trips() noexcept
 {
-    auto const trip = std::exchange(held_trip_, std::exchange(new_trip_, std::nullopt));
+    Trips const trips = std::exchange(held_trips_, std::exchange(new_trips_, {}));
     // once there is a delay, it is better than one measured while the map is on its way back from an error
-    bool const has_delay = (trip_count_ >= LOCK_DELAYS) && (update_count_ == FAST_UPDATES);
-    if (trip && ((good_count_ == GOOD_WINDOWS) || (!has_delay))) {
-        add_trip(*trip);
+    bool const has_delay = (answer_count_ >= LOCK_DELAYS) && (update_count_ == FAST_UPDATES);
+    if ((trips.count > 0) && ((good_count_ == GOOD_WINDOWS) || (!has_delay))) {
+        answer_count_ = std::min(answer_count_ + trips.count, LOCK_DELAYS);
+        add_trip(static_cast<int32_t>(trips.received - map_.at(trips.sent)));
     }
 }
 
-/// Half of the shortest of the last round trips is the delay.
+/// Half of the shortest of the last round trips is the delay, once there are LOCK_DELAYS answers.
 void EarliestEstimator::add_trip(int32_t const trip) noexcept
 {
     trips_[trip_count_ % trips_.size()] = trip;
     ++trip_count_;
-    if (trip_count_ >= LOCK_DELAYS) {
+    if (answer_count_ >= LOCK_DELAYS) {
         auto const known = std::span{trips_}.first(std::min(trip_count_, trips_.size()));
         delay_ = std::max<int32_t>(std::ranges::min(known), 0) / 2;
     }
