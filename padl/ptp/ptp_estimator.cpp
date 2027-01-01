@@ -1,0 +1,271 @@
+// Copyright 2026 PADL Software Pty Ltd
+// SPDX-License-Identifier: MIT
+
+#include "padl/ptp/ptp_estimator.hpp"
+
+#include <algorithm>
+#include <limits>
+#include <utility>
+
+namespace padl::ptp {
+
+namespace {
+
+constexpr int64_t SECOND = 1'000'000'000;
+constexpr int64_t MAX_GAP = 16 * SECOND;  // of Syncs from which a rate is worked out
+constexpr int64_t MAX_DELAY = 100'000'000;
+constexpr int64_t NOT_SEEN = std::numeric_limits<int64_t>::min();
+
+[[nodiscard]] constexpr auto magnitude(int64_t const value) noexcept -> int64_t
+{
+    return (value < 0) ? -value : value;
+}
+
+}  // namespace
+
+//
+// AveragingEstimator
+//
+
+namespace {
+
+constexpr int64_t STEP = 1'000'000;  // a master whose time differs by more is on another timescale
+constexpr int RATE_WEIGHT = 32;
+constexpr int DELAY_WEIGHT = 32;
+constexpr int32_t STABLE_RATE = int32_t{1} << (TimeMap::RATE_BITS - 10);  // between Syncs, 977 ppm
+constexpr int STABLE_COUNT = 6;                                           // Syncs to gain lock, or to lose it
+
+}  // namespace
+
+void AveragingEstimator::change_master() noexcept
+{
+    has_previous_ = false;
+    has_delay_ = false;  // the last one's is the best guess until this one's is measured
+    if (!is_locked_) {
+        map_.rate = locked_rate_;
+        has_rate_ = false;
+    }
+}
+
+void AveragingEstimator::lose_lock() noexcept
+{  // NOLINT(statusbar-block-statements): one reset of what lock depends on
+    locked_rate_ = is_locked_ ? map_.rate : locked_rate_;
+    is_locked_ = false;
+    has_previous_ = false;
+    has_rate_ = false;
+    stable_count_ = 0;
+    unstable_count_ = 0;
+}
+
+void AveragingEstimator::on_sync(int64_t const origin, int64_t const arrival) noexcept
+{
+    if (magnitude(origin + map_delay_ - map_.at(arrival)) > STEP) {
+        lose_lock();
+    }
+    update_rate(origin, arrival);
+    map_.local = arrival;
+    map_.ptp = origin + delay_;
+    map_delay_ = delay_;
+}
+
+void AveragingEstimator::update_rate(int64_t const origin, int64_t const arrival) noexcept
+{
+    int64_t const ours = arrival - std::exchange(previous_arrival_, arrival);
+    int64_t const theirs = origin - std::exchange(previous_origin_, origin);
+    bool const has_previous = std::exchange(has_previous_, true);
+    if (has_previous && (std::min(ours, theirs) > 0) && (std::max(ours, theirs) <= MAX_GAP)) {
+        compare(ours, theirs - ours);
+    }
+}
+
+void AveragingEstimator::compare(int64_t const elapsed, int64_t const gained) noexcept
+{
+    int64_t const limit = elapsed >> 9;  // TimeMap::MAX_RATE; beyond it, something was lost or delayed
+    if (magnitude(gained) > limit) {
+        count_stable(false);
+        return;
+    }
+    average_rate(static_cast<int32_t>((gained * (int64_t{1} << TimeMap::RATE_BITS)) / elapsed));
+}
+
+void AveragingEstimator::average_rate(int32_t const rate) noexcept
+{
+    if (!has_rate_) {
+        map_.rate = rate;
+        has_rate_ = true;
+        return;
+    }
+    int64_t const difference = int64_t{rate} - map_.rate;
+    count_stable(magnitude(difference) < STABLE_RATE);
+    if (has_rate_) {
+        map_.rate += static_cast<int32_t>(difference / RATE_WEIGHT);
+    }
+}
+
+void AveragingEstimator::count_stable(bool const is_stable) noexcept
+{
+    stable_count_ = is_stable ? std::min(stable_count_ + 1, STABLE_COUNT) : 0;
+    unstable_count_ = is_stable ? 0 : (unstable_count_ + 1);
+    is_locked_ = is_locked_ || (stable_count_ == STABLE_COUNT);
+    if (unstable_count_ == STABLE_COUNT) {
+        lose_lock();
+    }
+}
+
+void AveragingEstimator::on_delay(int64_t const received, int64_t const sent) noexcept
+{
+    // The map says when the request left, but is off by the difference of the delay it includes and the true one
+    int64_t const apparent = received - map_.at(sent);
+    int64_t const measured = (apparent + map_delay_) / 2;
+    if (magnitude(measured) > MAX_DELAY) {
+        return;
+    }
+    int64_t const delay = std::max<int64_t>(measured, 0);  // jitter may exceed a short delay
+    delay_ = has_delay_ ? (delay_ + ((delay - delay_) / DELAY_WEIGHT)) : delay;
+    has_delay_ = true;
+}
+
+//
+// EarliestEstimator
+//
+
+namespace {
+
+constexpr int64_t WINDOW = SECOND;
+constexpr int64_t WINDOW_STEP = 20'000'000;
+constexpr int64_t LOCK_ERROR = 2'000'000;
+constexpr int FAST_UPDATES = 20;
+constexpr int LOCK_UPDATES = 6;
+constexpr size_t LOCK_DELAYS = 3;
+constexpr int LATE_WINDOWS = 3;         // in a row are not late: the master's time was stepped back
+constexpr int UNANSWERED_REQUESTS = 8;  // before locking without a path delay
+constexpr int32_t MAX_EARLIEST_RATE = static_cast<int32_t>((int64_t{1} << TimeMap::RATE_BITS) / 2000);  // 500 ppm
+
+/// A critically damped loop's gains for a second between updates: of time 2w, and of rate w^2, at most one
+/// and a quarter. w is 2 pi times 0.1 Hz at first and then 0.01 Hz. In units of 2^-24.
+struct Gains
+{
+    static constexpr int BITS = 24;
+    static constexpr int64_t MOST_TIME = int64_t{1} << BITS;
+    static constexpr int64_t MOST_RATE = MOST_TIME / 4;
+
+    int64_t time;
+    int64_t rate;
+};
+constexpr Gains FAST{.time = 21'082'871, .rate = 6'623'379};
+constexpr Gains SLOW{.time = 2'108'287, .rate = 66'234};
+
+}  // namespace
+
+void EarliestEstimator::change_master() noexcept
+{
+    has_window_ = false;
+    late_count_ = 0;
+    trip_count_ = 0;
+    request_count_ = 0;
+    if (!is_locked_) {
+        map_.rate = locked_rate_;
+        update_count_ = 0;
+    }
+}
+
+void EarliestEstimator::lose_lock() noexcept
+{
+    locked_rate_ = is_locked_ ? map_.rate : locked_rate_;
+    is_locked_ = false;
+    change_master();
+}
+
+auto EarliestEstimator::map() const noexcept -> TimeMap
+{
+    return TimeMap{.local = map_.local, .ptp = map_.ptp + delay_, .rate = map_.rate};
+}
+
+void EarliestEstimator::begin(int64_t const origin, int64_t const arrival) noexcept
+{
+    if (update_count_ == 0) {
+        map_ = TimeMap{.local = arrival, .ptp = origin, .rate = locked_rate_};
+        update_count_ = 1;
+        delay_ = 0;
+    }
+    open_window(arrival);
+}
+
+void EarliestEstimator::open_window(int64_t const arrival) noexcept
+{
+    has_window_ = true;
+    window_start_ = arrival;
+    earliest_ = NOT_SEEN;
+}
+
+void EarliestEstimator::on_sync(int64_t const origin, int64_t const arrival) noexcept
+{
+    if (!has_window_) {
+        begin(origin, arrival);
+    }
+    earliest_ = std::max(earliest_, origin - map_.at(arrival));
+    if ((arrival - window_start_) >= WINDOW) {
+        end_window(arrival);
+    }
+}
+
+auto EarliestEstimator::is_settled() const noexcept -> bool
+{
+    bool const has_delay = (trip_count_ >= LOCK_DELAYS) || (request_count_ >= UNANSWERED_REQUESTS);
+    return (update_count_ >= LOCK_UPDATES) && has_delay;
+}
+
+auto EarliestEstimator::is_late(int64_t const error) noexcept -> bool
+{
+    late_count_ = (error < -LOCK_ERROR) ? (late_count_ + 1) : 0;
+    return (late_count_ > 0) && (late_count_ < LATE_WINDOWS);
+}
+
+void EarliestEstimator::end_window(int64_t const arrival) noexcept
+{
+    int64_t const error = earliest_;
+    if (is_late(error)) {
+        open_window(arrival);  // nothing to go by, so coast
+        return;
+    }
+    if (magnitude(error) > WINDOW_STEP) {
+        lose_lock();  // the master's time was stepped, or is not the last one's
+        return;
+    }
+    steer(arrival, error);
+    is_locked_ = (magnitude(error) < LOCK_ERROR) && (is_locked_ || is_settled());
+}
+
+void EarliestEstimator::steer(int64_t const arrival, int64_t const error) noexcept
+{  // NOLINT(statusbar-block-statements): one control law, read top to bottom
+    Gains const& gains = (update_count_ < FAST_UPDATES) ? FAST : SLOW;
+    int64_t const ms = std::min(arrival - window_start_, MAX_GAP) / 1'000'000;
+    int64_t const time_gain = std::min((gains.time * ms) / 1000, Gains::MOST_TIME);
+    int64_t const rate_gain = std::min((gains.rate * ms) / 1000, Gains::MOST_RATE);
+    constexpr int64_t SCALE = int64_t{1} << (TimeMap::RATE_BITS - Gains::BITS);
+    int64_t const rate = map_.rate + ((error * rate_gain * SCALE) / SECOND);
+    map_ = TimeMap{
+        .local = arrival,
+        .ptp = map_.at(arrival) + ((error * time_gain) / Gains::MOST_TIME),
+        .rate = static_cast<int32_t>(std::clamp<int64_t>(rate, -MAX_EARLIEST_RATE, MAX_EARLIEST_RATE)),
+    };
+    update_count_ = std::min(update_count_ + 1, FAST_UPDATES);
+    open_window(arrival);
+}
+
+void EarliestEstimator::on_delay(int64_t const received, int64_t const sent) noexcept
+{
+    // the round trip, as the map is itself behind by the delay from the master
+    int64_t const trip = received - map_.at(sent);
+    if ((update_count_ < LOCK_UPDATES) || (magnitude(trip) > (2 * MAX_DELAY))) {
+        return;
+    }
+    trips_[trip_count_ % trips_.size()] = trip;
+    ++trip_count_;
+    if (trip_count_ >= LOCK_DELAYS) {
+        auto const count = static_cast<std::ptrdiff_t>(std::min(trip_count_, trips_.size()));
+        delay_ = std::max<int64_t>(*std::min_element(trips_.begin(), trips_.begin() + count), 0) / 2;
+    }
+}
+
+}  // namespace padl::ptp

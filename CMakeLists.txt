@@ -26,6 +26,7 @@ statusbar_register_fuzz_targets()
 # Export each module target under the short statusbar::<name> form, so dependent
 # packages find_package() them as statusbar::<module>.
 set_target_properties(statusbar-mediaclock PROPERTIES EXPORT_NAME mediaclock)
+set_target_properties(statusbar-ptp PROPERTIES EXPORT_NAME ptp)
 set_target_properties(statusbar-rtp PROPERTIES EXPORT_NAME rtp)
 set_target_properties(statusbar-sdp PROPERTIES EXPORT_NAME sdp)
 set_target_properties(statusbar-sap PROPERTIES EXPORT_NAME sap)
