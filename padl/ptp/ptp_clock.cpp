@@ -16,7 +16,9 @@ constexpr int8_t SYNC_LOG_INTERVAL = -3;  // AES67-2018 Annex A: the media profi
 constexpr int64_t ANNOUNCE_INTERVAL = NS_PER_SECOND;
 constexpr int64_t SYNC_INTERVAL = NS_PER_SECOND / 8;
 constexpr int64_t MIN_REQUEST_INTERVAL = NS_PER_SECOND;
-constexpr int64_t SETTLE_TIME = 5 * NS_PER_SECOND;  // others follow a new master once no better one appears
+constexpr int64_t SETTLE_TIME = 5 * NS_PER_SECOND;     // others follow a new master once no better one appears
+constexpr int64_t MAX_LISTENING = 20 * NS_PER_SECOND;  // more than the longest Announce interval
+constexpr int8_t MAX_REQUEST_LOG_INTERVAL = 6;
 constexpr int64_t SYNC_TIMEOUT = 10 * NS_PER_SECOND;
 constexpr uint16_t MAX_STEPS_REMOVED = 255;  // IEEE 1588-2008 Clause 9.3.2.5
 
@@ -90,8 +92,7 @@ auto OrdinaryClock<Estimator>::own_port() const noexcept -> PortIdentity
 template <TimeEstimator Estimator>
 auto OrdinaryClock<Estimator>::is_from_master(MessageHeader const& header) const noexcept -> bool
 {
-    bool const is_sender = (header.source.clock == master_.sender) && (header.source.port.get() == master_.sender_port);
-    return (state_ == PortState::follower) && is_sender;
+    return (state_ == PortState::follower) && master_.is_from(header.source);
 }
 
 template <TimeEstimator Estimator>
@@ -117,18 +118,15 @@ void OrdinaryClock<Estimator>::set_state(PortState const state, int64_t const no
 template <TimeEstimator Estimator>
 void OrdinaryClock<Estimator>::follow_self(PortState const state, int64_t const now) noexcept
 {
-    master_ = own_rank();
+    master_ = Candidate{.rank = own_rank()};
     set_state(state, now);
 }
 
 template <TimeEstimator Estimator>
 void OrdinaryClock<Estimator>::follow(Candidate const& candidate, int64_t const now) noexcept
 {
-    master_ = candidate.rank;
-    announced_at_ = candidate.announced_at;
-    is_master_ptp_timescale_ = candidate.is_ptp_timescale;
-    announce_timeout_ = ANNOUNCE_TIMEOUTS * interval_ns(candidate.log_interval);
-    candidates_.remove(PortIdentity{.clock = master_.sender, .port = master_.sender_port});
+    master_ = candidate;  // which may be in the table, so it is not valid after this
+    candidates_.remove(PortIdentity{.clock = master_.rank.sender, .port = master_.rank.sender_port});
     set_state(PortState::follower, now);
 }
 
@@ -150,8 +148,16 @@ void OrdinaryClock<Estimator>::configure(uint8_t const domain, bool const is_fol
     config_.is_follower_only = is_follower_only;
     restart(now);
     if (!is_same_domain) {
-        estimator_.lose_lock();  // the time of one has nothing to do with the other's
-        has_own_time_ = false;
+        lose_time();  // the time of one has nothing to do with the other's
+    }
+}
+
+template <TimeEstimator Estimator>
+void OrdinaryClock<Estimator>::lose_time() noexcept
+{
+    has_own_time_ = false;
+    if (estimator_.is_locked()) {
+        estimator_.lose_lock();
     }
 }
 
@@ -222,23 +228,20 @@ void OrdinaryClock<Estimator>::note_other(AnnounceMessage const& announce, bool 
         return;
     }
     Candidate const* const qualified = candidates_.note(announce, arrival);
-    if ((qualified != nullptr) && ((state_ != PortState::follower) || (rank < master_))) {
-        follow(Candidate{*qualified}, arrival);
+    if ((qualified != nullptr) && ((state_ != PortState::follower) || (rank < master_.rank))) {
+        follow(*qualified, arrival);
     }
 }
 
 template <TimeEstimator Estimator>
 void OrdinaryClock<Estimator>::refresh_master(AnnounceMessage const& announce, int64_t const arrival) noexcept
 {
-    master_ = MasterRank::from(announce);
-    is_master_ptp_timescale_ = (announce.header.flags.get() & FLAG_PTP_TIMESCALE) != 0;
-    announced_at_ = arrival;
-    announce_timeout_ = ANNOUNCE_TIMEOUTS * interval_ns(static_cast<int8_t>(announce.header.log_interval.get()));
+    master_ = Candidate::from(announce, arrival);
     // it may now be worse than another, or than this clock
     Candidate const* const other = candidates_.best(arrival);
-    if ((other != nullptr) && (other->rank < master_)) {
-        follow(Candidate{*other}, arrival);
-    } else if ((!config_.is_follower_only) && (master_ > own_rank())) {
+    if ((other != nullptr) && (other->rank < master_.rank)) {
+        follow(*other, arrival);
+    } else if ((!config_.is_follower_only) && (master_.rank > own_rank())) {
         follow_self(PortState::master, arrival);
     }
 }
@@ -275,8 +278,10 @@ void OrdinaryClock<Estimator>::receive_sync(TimestampMessage const& message, int
     if (pending.add(message, arrival)) {
         estimator_.on_sync(pending.origin + pending.correction, pending.arrival);
         last_sync_ = std::max(last_sync_, pending.arrival);
-        is_ptp_timescale_ = is_master_ptp_timescale_;
-        has_own_time_ = false;
+        if (estimator_.is_on_master()) {
+            is_ptp_timescale_ = master_.is_ptp_timescale;
+            has_own_time_ = false;
+        }
     }
 }
 
@@ -302,7 +307,8 @@ void OrdinaryClock<Estimator>::receive_delay_resp(DelayRespMessage const& messag
     if ((!received) || (!is_answer) || (!requested_at_)) {
         return;
     }
-    request_interval_ = std::max(interval_ns(static_cast<int8_t>(message.header.log_interval.get())), MIN_REQUEST_INTERVAL);
+    request_interval_ = std::max(
+        interval_ns(static_cast<int8_t>(message.header.log_interval.get()), MAX_REQUEST_LOG_INTERVAL), MIN_REQUEST_INTERVAL);
     // without a Sync from this master there is nothing to compare with
     if (estimator_.has_sync()) {
         estimator_.on_delay(*received - message.header.correction_ns(), *requested_at_);
@@ -334,7 +340,7 @@ template <TimeEstimator Estimator>
 void OrdinaryClock<Estimator>::poll_listening(int64_t const now) noexcept
 {
     // the second Announce of a better master may yet come, but this does not wait for ever
-    int64_t const wait = (ANNOUNCE_TIMEOUTS * ANNOUNCE_INTERVAL) + candidates_.longest_window();
+    int64_t const wait = std::min((ANNOUNCE_TIMEOUTS * ANNOUNCE_INTERVAL) + candidates_.longest_window(), MAX_LISTENING);
     if ((!config_.is_follower_only) && ((now - state_since_) >= wait)) {
         follow_self(PortState::master, now);
     }
@@ -345,7 +351,7 @@ void OrdinaryClock<Estimator>::leave_lost_master(int64_t const now) noexcept
 {
     // if there is no other, those that are left choose one that goes on with the same time
     if (Candidate const* const other = candidates_.best(now)) {
-        follow(Candidate{*other}, now);
+        follow(*other, now);
     } else {
         follow_self(PortState::listening, now);
     }
@@ -354,12 +360,12 @@ void OrdinaryClock<Estimator>::leave_lost_master(int64_t const now) noexcept
 template <TimeEstimator Estimator>
 auto OrdinaryClock<Estimator>::poll_follower(int64_t const now) noexcept -> std::optional<OutgoingMessage>
 {
-    if ((now - announced_at_) > announce_timeout_) {
+    if (!master_.is_recent(now, ANNOUNCE_TIMEOUTS)) {
         leave_lost_master(now);
         return std::nullopt;
     }
-    if (estimator_.is_locked() && ((now - last_sync_) > SYNC_TIMEOUT)) {
-        estimator_.lose_lock();
+    if ((now - last_sync_) > SYNC_TIMEOUT) {
+        lose_time();
     }
     if (now < next_request_) {
         return std::nullopt;
@@ -383,13 +389,14 @@ auto OrdinaryClock<Estimator>::poll_master(int64_t const now) noexcept -> std::o
     if (auto const departure = std::exchange(sync_departure_, std::nullopt)) {
         return make_follow_up(*departure);
     }
-    if (request_count_ > 0) {
-        return make_delay_resp(requests_[--request_count_]);
-    }
     if (is_due(now, next_announce_, ANNOUNCE_INTERVAL)) {
         return make_announce();
     }
-    return is_due(now, next_sync_, SYNC_INTERVAL) ? std::optional{make_sync()} : std::nullopt;
+    if (is_due(now, next_sync_, SYNC_INTERVAL)) {
+        return make_sync();
+    }
+    // last, so that many of these cannot keep the others from being sent
+    return (request_count_ > 0) ? std::optional{make_delay_resp(requests_[--request_count_])} : std::nullopt;
 }
 
 template <TimeEstimator Estimator>

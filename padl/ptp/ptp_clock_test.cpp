@@ -441,6 +441,95 @@ TEST(ptp_clock, a_late_sync_or_two_neither_lose_lock_nor_move_the_time_but_a_ste
     EXPECT_TRUE(std::abs(static_cast<double>(net.time_of(node)) - (net.now_ns() + 7e9)) < 1000);
 }
 
+TEST(ptp_clock, a_step_of_the_master_does_not_spoil_the_path_delay)
+{
+    constexpr int64_t DELAY = 20'000;
+    constexpr int64_t STEP = 150'000'000;
+    constexpr int64_t INTERVAL = NS_PER_SECOND / 8;
+    for (int answered_at = 0; answered_at < 4; ++answered_at) {  // that many Syncs after the step
+        AveragingEstimator estimator{TimeMap{}};
+        int64_t now = 0;
+        for (int i = 0; i < 16; ++i, now += INTERVAL) {
+            estimator.on_sync(now - DELAY, now);
+            estimator.on_delay(now + DELAY, now);
+        }
+        EXPECT_TRUE(estimator.is_locked() && (estimator.path_delay() == DELAY));
+        for (int i = 0; i < 16; ++i, now += INTERVAL) {
+            if (i == answered_at) {
+                estimator.on_delay(now - (INTERVAL / 2) + STEP + DELAY, now - (INTERVAL / 2));
+            }
+            estimator.on_sync(now + STEP - DELAY, now);
+            EXPECT_TRUE(std::abs(estimator.path_delay() - DELAY) < 100);
+        }
+        EXPECT_TRUE(estimator.is_locked() && (std::abs(estimator.map().at(now) - now - STEP) < 100));
+    }
+}
+
+TEST(ptp_clock, the_path_delay_is_not_measured_before_the_rate)
+{
+    AveragingEstimator estimator{TimeMap{}};
+    estimator.on_sync(NS_PER_SECOND, 0);
+    estimator.on_delay((2 * NS_PER_SECOND) + 100'000, NS_PER_SECOND);  // 100 ppm in a second, not a delay
+    estimator.on_sync((2 * NS_PER_SECOND) + 100'000, NS_PER_SECOND);
+    EXPECT_TRUE(estimator.path_delay() == 0);
+}
+
+TEST(ptp_clock, every_master_has_to_be_stable_by_itself)
+{
+    AveragingEstimator estimator{TimeMap{}};
+    int64_t now = NS_PER_SECOND;
+    auto const sync = [&](int const count) {
+        for (int i = 0; i < count; ++i, now += NS_PER_SECOND / 8) {
+            estimator.on_sync(now, now);
+        }
+    };
+    sync(7);
+    estimator.change_master();
+    sync(7);
+    EXPECT_FALSE(estimator.is_locked());
+    sync(1);
+    EXPECT_TRUE(estimator.is_locked());
+}
+
+TEST(ptp_clock, its_own_time_does_not_stand_in_for_that_of_a_master_without_syncs)
+{
+    Net net;
+    auto& node = net.add(0, 1000);
+    net.run(20);
+    std::array sources{Source{.id = 20, .priority = 100, .next_announce = 20, .next_sync = NEVER}};
+    run(net, 8, sources);
+    EXPECT_TRUE(follows(node, sources[0]) && net.is_valid(node));
+    run(net, 5, sources);
+    EXPECT_TRUE(follows(node, sources[0]) && (!net.is_valid(node)));
+}
+
+TEST(ptp_clock, one_announce_of_a_long_interval_does_not_keep_this_from_being_master)
+{
+    for (int8_t const log_interval : {int8_t{4}, int8_t{6}}) {
+        Net net;
+        auto& node = net.add(0, 1000);
+        net.deliver(Source{.id = 20, .priority = 100, .log_interval = log_interval}.announce());
+        net.run(20.1);
+        EXPECT_TRUE(node.clock.state() == PortState::master);
+    }
+}
+
+TEST(ptp_clock, a_flood_of_requests_does_not_stop_announce_and_sync)
+{
+    Net net;
+    auto& node = net.add(0, 1000);
+    net.run(10);
+    auto const before = node.sent;
+    auto const request = to_bytes(Source{.id = 20, .priority = 200}.delay_req());
+    for (int ms = 0; ms < 10'000; ++ms) {
+        net.deliver(request);
+        net.deliver(request);
+        net.step();
+    }
+    EXPECT_TRUE((node.sent[0] - before[0] >= 79) && (node.sent[11] - before[11] >= 9));
+    EXPECT_TRUE(node.sent[9] > 9000);
+}
+
 TEST(ptp_clock, the_last_sync_and_its_error_can_be_read)
 {
     Net net;

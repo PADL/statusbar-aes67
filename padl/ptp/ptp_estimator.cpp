@@ -45,7 +45,11 @@ void AveragingEstimator::change_master() noexcept
     if (!is_locked_) {
         map_.rate = locked_rate_;
         has_rate_ = false;
+        stable_count_ = 0;
+        unstable_count_ = 0;
     }
+    measured_delay_.reset();
+    is_on_master_ = false;
 }
 
 void AveragingEstimator::lose_lock() noexcept
@@ -65,9 +69,11 @@ auto AveragingEstimator::is_stray() noexcept -> bool
     step_count_ = (magnitude(last_error_) > STEP) ? (step_count_ + 1) : 0;
     bool const is_known = is_locked_ && has_previous_;  // otherwise this is a new master's first
     if ((step_count_ > 0) && is_known && (step_count_ < STEP_COUNT)) {
+        measured_delay_.reset();
         return true;
     }
     if (step_count_ > 0) {
+        measured_delay_.reset();
         lose_lock();
     }
     return false;
@@ -80,6 +86,8 @@ void AveragingEstimator::on_sync(int64_t const origin, int64_t const arrival) no
         return;
     }
     update_rate(origin, arrival);
+    update_delay();
+    is_on_master_ = true;
     map_.local = arrival;
     map_.ptp = origin + delay_;
     map_delay_ = delay_;
@@ -131,14 +139,27 @@ void AveragingEstimator::count_stable(bool const is_stable) noexcept
 
 void AveragingEstimator::on_delay(int64_t const received, int64_t const sent) noexcept
 {
+    if (!has_rate_) {
+        return;  // the map may be far out by the time the request left
+    }
     // The map says when the request left, but is off by the difference of the delay it includes and the true one
     int64_t const apparent = received - map_.at(sent);
     int64_t const measured = (apparent + map_delay_) / 2;
     if (magnitude(measured) > MAX_DELAY) {
         return;
     }
-    int64_t const delay = std::max<int64_t>(measured, 0);  // jitter may exceed a short delay
-    delay_ = has_delay_ ? (delay_ + ((delay - delay_) / DELAY_WEIGHT)) : delay;
+    measured_delay_ = std::max<int64_t>(measured, 0);  // jitter may exceed a short delay
+}
+
+/// Uses a delay only once a Sync agrees with the map that it was measured by: the master's time may have
+/// been stepped before it answered.
+void AveragingEstimator::update_delay() noexcept
+{
+    auto const delay = std::exchange(measured_delay_, std::nullopt);
+    if (!delay) {
+        return;
+    }
+    delay_ = has_delay_ ? (delay_ + ((*delay - delay_) / DELAY_WEIGHT)) : *delay;
     has_delay_ = true;
 }
 
@@ -163,8 +184,8 @@ constexpr int32_t MAX_EARLIEST_RATE = static_cast<int32_t>((int64_t{1} << TimeMa
 struct Gains
 {
     static constexpr int BITS = 24;
-    static constexpr int64_t MOST_TIME = int64_t{1} << BITS;
-    static constexpr int64_t MOST_RATE = MOST_TIME / 4;
+    static constexpr int64_t MAX_TIME = int64_t{1} << BITS;
+    static constexpr int64_t MAX_RATE = MAX_TIME / 4;
 
     int64_t time;
     int64_t rate;
@@ -177,6 +198,7 @@ constexpr Gains SLOW{.time = 2'108'287, .rate = 66'234};
 void EarliestEstimator::change_master() noexcept
 {
     has_window_ = false;
+    is_on_master_ = false;
     late_count_ = 0;
     trip_count_ = 0;
     request_count_ = 0;
@@ -204,6 +226,7 @@ void EarliestEstimator::begin(int64_t const origin, int64_t const arrival) noexc
         map_ = TimeMap{.local = arrival, .ptp = origin, .rate = locked_rate_};
         update_count_ = 1;
         delay_ = 0;
+        is_on_master_ = true;
     }
     open_window(arrival);
 }
@@ -250,7 +273,9 @@ void EarliestEstimator::end_window(int64_t const arrival) noexcept
         lose_lock();  // the master's time was stepped, or is not the last one's
         return;
     }
+    locked_rate_ = is_locked_ ? map_.rate : locked_rate_;
     steer(arrival, error);
+    is_on_master_ = true;
     is_locked_ = (magnitude(error) < LOCK_ERROR) && (is_locked_ || is_settled());
 }
 
@@ -258,13 +283,13 @@ void EarliestEstimator::steer(int64_t const arrival, int64_t const error) noexce
 {  // NOLINT(statusbar-block-statements): one control law, read top to bottom
     Gains const& gains = (update_count_ < FAST_UPDATES) ? FAST : SLOW;
     int64_t const ms = std::min(arrival - window_start_, MAX_GAP) / 1'000'000;
-    int64_t const time_gain = std::min((gains.time * ms) / 1000, Gains::MOST_TIME);
-    int64_t const rate_gain = std::min((gains.rate * ms) / 1000, Gains::MOST_RATE);
+    int64_t const time_gain = std::min((gains.time * ms) / 1000, Gains::MAX_TIME);
+    int64_t const rate_gain = std::min((gains.rate * ms) / 1000, Gains::MAX_RATE);
     constexpr int64_t SCALE = int64_t{1} << (TimeMap::RATE_BITS - Gains::BITS);
     int64_t const rate = map_.rate + ((error * rate_gain * SCALE) / SECOND);
     map_ = TimeMap{
         .local = arrival,
-        .ptp = map_.at(arrival) + ((error * time_gain) / Gains::MOST_TIME),
+        .ptp = map_.at(arrival) + ((error * time_gain) / Gains::MAX_TIME),
         .rate = static_cast<int32_t>(std::clamp<int64_t>(rate, -MAX_EARLIEST_RATE, MAX_EARLIEST_RATE)),
     };
     update_count_ = std::min(update_count_ + 1, FAST_UPDATES);
@@ -275,7 +300,11 @@ void EarliestEstimator::on_delay(int64_t const received, int64_t const sent) noe
 {
     // the round trip, as the map is itself behind by the delay from the master
     int64_t const trip = received - map_.at(sent);
-    if ((update_count_ < LOCK_UPDATES) || (magnitude(trip) > (2 * MAX_DELAY))) {
+    if (magnitude(trip) > (2 * MAX_DELAY)) {
+        return;
+    }
+    request_count_ = 0;  // it does answer
+    if (update_count_ < LOCK_UPDATES) {
         return;
     }
     trips_[trip_count_ % trips_.size()] = trip;

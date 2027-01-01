@@ -9,6 +9,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 #include <print>
 #include <utility>
 #include <vector>
@@ -153,6 +154,66 @@ TEST(ptp_earliest, a_round_trip_out_of_reason_is_ignored)
     EXPECT_TRUE(estimator.last_error() == 0);
     EXPECT_TRUE(estimator.is_locked() && (estimator.path_delay() == 0));
     EXPECT_TRUE(std::abs(estimator.map().at(now) - now) < 1000);
+}
+
+TEST(ptp_earliest, a_rate_that_was_locked_outlasts_an_error_that_loses_lock)
+{
+    Net net;
+    auto& node = net.add(100, 1000);
+    std::array sources{Source{.id = 20, .priority = 100}};
+    run(net, 120, sources);
+    int64_t const rate = net.time_map_of(node).parts_per_billion();
+    sources[0].next_sync = NEVER;
+    for (int i = 0; i < 16; ++i) {
+        run(net, 0.125, sources);
+        net.deliver(sources[0].sync(net.now_ns() + 10e6));
+    }
+    EXPECT_FALSE(net.is_valid(node));
+    net.run(20);
+    EXPECT_TRUE((node.clock.state() == PortState::master) && net.is_valid(node));
+    EXPECT_TRUE(std::abs(net.time_map_of(node).parts_per_billion() - rate) < 1000);
+}
+
+TEST(ptp_earliest, it_does_not_lock_without_the_path_delay_of_a_master_that_answers)
+{
+    for (uint32_t seed = 1; seed <= 60; ++seed) {
+        Net net{{}, seed};
+        for (uint32_t i = 0; i < (seed % 20); ++i) {
+            net.add(0, 1000, true).is_up = false;  // for another identity, and so other request times
+        }
+        (void)net.add(0, 2'500'000, false, EPOCH);
+        auto& follower = net.add(20, 2'500'000, true);
+        while ((!net.is_valid(follower)) && (net.seconds() < 60)) {
+            net.step();
+        }
+        EXPECT_TRUE(std::abs(follower.clock.path_delay() - 5'000'000) < 100'000);
+    }
+}
+
+TEST(ptp_earliest, a_timescale_is_not_announced_before_the_time_is_of_it)
+{
+    Net net;
+    auto& node = net.add(0, 1000);
+    std::array sources{Source{.id = 20, .priority = 100}};
+    run(net, 40, sources);
+    Source better{.id = 10, .priority = 50, .flags = FLAG_PTP_TIMESCALE};
+    net.deliver(better.announce());
+    net.run(1);
+    net.deliver(better.announce());
+    for (int i = 0; i < 2; ++i) {
+        net.run(0.2);
+        net.deliver(better.sync(net.now_ns() + 1.79e18));
+    }
+    net.run(20);
+    EXPECT_TRUE(node.clock.state() == PortState::master);
+    std::optional<AnnounceMessage> announce;
+    for (int64_t now = net.local(node); !announce; now += 1'000'000) {
+        if (auto const message = node.clock.poll(now)) {
+            announce = parse_announce(message->bytes());
+        }
+    }
+    EXPECT_TRUE(announce && (announce->header.flags.get() == 0));
+    EXPECT_TRUE(std::abs(static_cast<double>(net.time_of(node)) - net.now_ns()) < 1e6);
 }
 
 TEST(ptp_earliest, a_master_with_another_time_is_followed_afresh)

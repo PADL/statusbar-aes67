@@ -22,12 +22,24 @@ auto MasterRank::from(AnnounceMessage const& announce) noexcept -> MasterRank
     };
 }
 
-auto interval_ns(int8_t const log_interval) noexcept -> int64_t
+auto interval_ns(int8_t const log_interval, int8_t const most) noexcept -> int64_t
 {
-    if ((log_interval < -7) || (log_interval > 6)) {
+    if ((log_interval < -7) || (log_interval > most)) {
         return NS_PER_SECOND;
     }
     return (log_interval < 0) ? (NS_PER_SECOND >> -log_interval) : (NS_PER_SECOND << log_interval);
+}
+
+auto Candidate::from(AnnounceMessage const& announce, int64_t const arrival) noexcept -> Candidate
+{
+    return Candidate{
+        .rank = MasterRank::from(announce),
+        .sequence = announce.header.sequence.get(),
+        .log_interval = static_cast<int8_t>(announce.header.log_interval.get()),
+        .announce_count = 1,
+        .announced_at = arrival,
+        .is_ptp_timescale = (announce.header.flags.get() & FLAG_PTP_TIMESCALE) != 0,
+    };
 }
 
 auto Candidate::is_from(PortIdentity const& port) const noexcept -> bool
@@ -58,14 +70,7 @@ auto CandidateTable::make_place(MasterRank const& rank) noexcept -> Candidate*
 
 auto CandidateTable::note(AnnounceMessage const& announce, int64_t const arrival) noexcept -> Candidate const*
 {
-    Candidate heard{
-        .rank = MasterRank::from(announce),
-        .sequence = announce.header.sequence.get(),
-        .log_interval = static_cast<int8_t>(announce.header.log_interval.get()),
-        .announce_count = 1,
-        .announced_at = arrival,
-        .is_ptp_timescale = (announce.header.flags.get() & FLAG_PTP_TIMESCALE) != 0,
-    };
+    auto heard = Candidate::from(announce, arrival);
     if (Candidate* const known = find(announce.header.source)) {
         heard.announce_count = 2;
         bool const is_repeat = known->sequence == heard.sequence;
@@ -87,7 +92,7 @@ void CandidateTable::remove(PortIdentity const& port) noexcept
 void CandidateTable::expire(int64_t const now) noexcept
 {
     for (auto& candidate : candidates_) {
-        if (!candidate.is_recent(now, ANNOUNCE_WINDOW)) {
+        if ((candidate.announce_count != 0) && (!candidate.is_recent(now, ANNOUNCE_WINDOW))) {
             candidate = {};
         }
     }

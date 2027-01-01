@@ -111,6 +111,8 @@ TEST(ptp_best_master, an_interval_out_of_reason_is_a_second)
 {
     EXPECT_TRUE(interval_ns(-3) == SECOND / 8);
     EXPECT_TRUE(interval_ns(4) == 16 * SECOND);
+    EXPECT_TRUE(interval_ns(6) == SECOND);
+    EXPECT_TRUE(interval_ns(6, 6) == 64 * SECOND);
     EXPECT_TRUE(interval_ns(0x7f) == SECOND);
     EXPECT_TRUE(interval_ns(-128) == SECOND);
 }

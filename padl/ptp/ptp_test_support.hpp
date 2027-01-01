@@ -106,6 +106,10 @@ class Network
     [[nodiscard]] auto seconds() const -> double { return now_ns_ / 1e9; }
     [[nodiscard]] auto local(Node<Clock> const& node) const -> int64_t { return node.local(now_ns_); }
     [[nodiscard]] auto is_valid(Node<Clock> const& node) const -> bool { return node.clock.time(local(node)).has_value(); }
+    [[nodiscard]] auto time_map_of(Node<Clock> const& node) const -> TimeMap
+    {
+        return node.clock.time(local(node)).value_or(TimeMap{});
+    }
     /// PTP time by a node that has it.
     [[nodiscard]] auto time_of(Node<Clock> const& node) const -> int64_t
     {

@@ -34,13 +34,15 @@ struct MasterRank
     auto operator<=>(MasterRank const&) const noexcept = default;
 };
 
+inline constexpr int8_t MAX_ANNOUNCE_LOG_INTERVAL = 4;  ///< 16 s - IEEE 1588-2008 Clause J.3.2
+
 /// A logMessageInterval in nanoseconds, or a second if it is out of reason.
-[[nodiscard]] auto interval_ns(int8_t log_interval) noexcept -> int64_t;
+[[nodiscard]] auto interval_ns(int8_t log_interval, int8_t most = MAX_ANNOUNCE_LOG_INTERVAL) noexcept -> int64_t;
 
 inline constexpr int ANNOUNCE_TIMEOUTS = 3;  ///< announceReceiptTimeout, in Announce intervals
 inline constexpr int ANNOUNCE_WINDOW = 4;    ///< FOREIGN_MASTER_TIME_WINDOW - IEEE 1588-2008 Clause 9.3.2.4.4
 
-/// A master that is not followed, but might be.
+/// A master, as its last Announce described it.
 struct Candidate
 {
     MasterRank rank{};
@@ -50,6 +52,8 @@ struct Candidate
     int64_t announced_at{0};
     bool is_ptp_timescale{false};
 
+    /// As one Announce of it has it.
+    [[nodiscard]] static auto from(AnnounceMessage const& announce, int64_t arrival) noexcept -> Candidate;
     [[nodiscard]] auto is_from(PortIdentity const& port) const noexcept -> bool;
     /// Whether it has announced within so many of its intervals.
     [[nodiscard]] auto is_recent(int64_t now, int intervals) const noexcept -> bool;

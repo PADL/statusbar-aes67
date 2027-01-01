@@ -80,9 +80,9 @@ class OrdinaryClock
     [[nodiscard]] auto state() const noexcept -> PortState { return state_; }
     [[nodiscard]] auto domain() const noexcept -> uint8_t { return config_.domain; }
     /// The identity of the clock that time comes from, or this one's own if it follows none.
-    [[nodiscard]] auto grandmaster() const noexcept -> ClockIdentity const& { return master_.grandmaster; }
+    [[nodiscard]] auto grandmaster() const noexcept -> ClockIdentity const& { return master_.rank.grandmaster; }
     /// The port that is followed, or this one's own.
-    [[nodiscard]] auto master() const noexcept -> MasterRank const& { return master_; }
+    [[nodiscard]] auto master() const noexcept -> MasterRank const& { return master_.rank; }
     /// The delay from the master, one way, in nanoseconds: the last master's until this one's is measured.
     [[nodiscard]] auto path_delay() const noexcept -> int64_t { return estimator_.path_delay(); }
     /// For diagnosis: how far ahead the master was when it was last compared, in nanoseconds.
@@ -131,6 +131,7 @@ class OrdinaryClock
     void poll_listening(int64_t now) noexcept;
     [[nodiscard]] auto poll_follower(int64_t now) noexcept -> std::optional<OutgoingMessage>;
     [[nodiscard]] auto poll_master(int64_t now) noexcept -> std::optional<OutgoingMessage>;
+    void lose_time() noexcept;
     void leave_lost_master(int64_t now) noexcept;
     [[nodiscard]] auto make_sync() noexcept -> OutgoingMessage;
     [[nodiscard]] auto make_follow_up(int64_t departure) noexcept -> OutgoingMessage;
@@ -144,11 +145,8 @@ class OrdinaryClock
     int64_t state_since_{0};
     bool has_own_time_{false};      ///< settled as the master, and not replaced by another's since
     bool is_ptp_timescale_{false};  ///< of the time
-    bool is_master_ptp_timescale_{false};
 
-    MasterRank master_{};
-    int64_t announced_at_{0};
-    int64_t announce_timeout_{0};
+    Candidate master_{};  ///< the one followed, or this clock's own rank
     CandidateTable candidates_;
 
     std::array<PendingSync, Estimator::PENDING_SYNCS> pending_{};

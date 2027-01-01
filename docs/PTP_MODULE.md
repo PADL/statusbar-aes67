@@ -82,7 +82,8 @@ void run(Clock& clock, Network& network)
 - Nothing allocates, and all arithmetic is of integers, so that it suits processors without
   an FPU. It is not thread-safe.
 - A master is followed from its second Announce within four of its intervals
-  (IEEE 1588-2008 Clause 9.3.2.5), and left three intervals after its last. Five candidates
+  (IEEE 1588-2008 Clause 9.3.2.5), and left three intervals after its last. Announce
+  intervals of more than 16 s, the longest in the default profile, are read as 1 s. Five candidates
   are kept, the best of those heard.
 - Ranking is a single ordering of the data set members, then steps removed, then the
   sender's identity. That is simpler than IEEE 1588-2008 Figures 27 and 28, whose further
@@ -91,8 +92,12 @@ void run(Clock& clock, Network& network)
   measured, without a limit, and so does this clock's time if it becomes the master. A
   caller that must know looks at `state()`. Lock is lost if the time is stepped, if a master
   that still announces sends no Sync for ten seconds, or on a change of domain.
-- A step is believed once three Syncs in a row show it, or for `EarliestEstimator` and a step
-  back, three seconds of them. Fewer are ignored as late.
+- A step is believed once three Syncs in a row show it, and fewer are ignored. For
+  `EarliestEstimator` a step back needs three seconds of them, as they may only be late, but a
+  step forward is believed at once, as no network delivers a Sync early.
+- A clock that has settled as the master keeps its own time as a follower-only clock, until a
+  master's replaces it, or ten seconds without a Sync from one. A caller that wants no time
+  but a master's looks at `state()`.
 - As a master it announces itself as a free-running clock of class 248 with priorities of 250 and
   248, so that nearly any other is preferred. Its timescale is announced as
   arbitrary unless `is_ptp_timescale` says that `start_time` is TAI, or the time is that of a master that said so.
