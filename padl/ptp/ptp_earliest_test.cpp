@@ -147,7 +147,7 @@ TEST(ptp_earliest, a_round_trip_out_of_reason_is_ignored)
     EarliestEstimator estimator{TimeMap{}};
     int64_t now = 0;
     for (int i = 0; i < 160; ++i, now += NS_PER_SECOND / 8) {
-        estimator.on_sync(now, now);
+        (void)estimator.on_sync(now, now);
         estimator.on_delay_request();
         estimator.on_delay(now + (37 * NS_PER_SECOND), now);
     }
@@ -214,6 +214,103 @@ TEST(ptp_earliest, a_timescale_is_not_announced_before_the_time_is_of_it)
     }
     EXPECT_TRUE(announce && (announce->header.flags.get() == 0));
     EXPECT_TRUE(std::abs(static_cast<double>(net.time_of(node)) - net.now_ns()) < 1e6);
+}
+
+namespace {
+
+/// A master by whose time Syncs and answers come, each after the same delay.
+struct Steady
+{
+    static constexpr int64_t DELAY = 2'500'000;
+    static constexpr int64_t INTERVAL = NS_PER_SECOND / 8;
+
+    EarliestEstimator estimator{TimeMap{}};
+    int64_t now{NS_PER_SECOND};
+    int64_t step{0};
+
+    [[nodiscard]] auto ptp() const -> int64_t { return EPOCH + now + (now / 20'000) + step; }  // 50 ppm fast
+    void run(int const syncs)
+    {
+        for (int i = 0; i < syncs; ++i, now += INTERVAL) {
+            (void)estimator.on_sync(ptp() - DELAY, now);
+            if ((i % 3) == 1) {
+                estimator.on_delay_request();
+                estimator.on_delay(ptp() + DELAY, now);
+            }
+        }
+    }
+    [[nodiscard]] auto rate_error() const -> int64_t { return std::abs(estimator.map().parts_per_billion() - 50'000); }
+};
+
+}  // namespace
+
+TEST(ptp_earliest, a_step_of_the_master_does_not_spoil_the_path_delay)
+{
+    for (int64_t const step : {-15'000'000, -10'000'000, -3'000'000, 3'000'000, 10'000'000, 30'000'000}) {
+        for (int phase = 0; phase < 8; ++phase) {
+            Steady master;
+            master.run(960 + phase);
+            EXPECT_TRUE(master.estimator.is_locked());
+            master.step = step;
+            for (int i = 0; i < 40 * 8; ++i) {
+                master.run(3);
+                bool const is_near = std::abs(master.estimator.path_delay() - Steady::DELAY) < 500'000;
+                EXPECT_TRUE(is_near || (!master.estimator.is_locked()));
+            }
+            EXPECT_TRUE(master.estimator.is_locked());
+            EXPECT_TRUE(std::abs(master.estimator.map().at(master.now) - master.ptp()) < 500'000);
+        }
+    }
+}
+
+TEST(ptp_earliest, a_rate_that_a_step_disturbed_is_not_kept)
+{
+    for (int64_t const step : {-15'000'000, 3'000'000, 10'000'000, 19'000'000}) {
+        Steady master;
+        master.run(960);
+        master.step = step;
+        for (int i = 0; (i < 8 * 5) && master.estimator.is_locked(); ++i) {
+            master.run(1);
+        }
+        EXPECT_FALSE(master.estimator.is_locked());
+        while ((!master.estimator.is_locked()) && (master.now < 300 * NS_PER_SECOND)) {
+            master.run(3);
+        }
+        EXPECT_TRUE(master.estimator.is_locked() && (master.rate_error() < 50'000));
+        master.run(8 * 2);
+        master.estimator.lose_lock();
+        EXPECT_TRUE(master.rate_error() < 5000);
+    }
+}
+
+TEST(ptp_earliest, a_sync_is_not_paired_with_the_follow_up_of_an_earlier_run_of_the_master)
+{
+    OrdinaryClock<EarliestEstimator> clock{{.identity = identity(1), .is_follower_only = true}, 0};
+    Source source{.id = 100, .priority = 1};
+    constexpr int64_t INTERVAL = NS_PER_SECOND / 8;
+    int64_t now = 0;
+    auto const send = [&](uint16_t const sequence, bool const has_follow_up) {
+        clock.receive(source.two_step_sync(sequence), now);
+        if (has_follow_up) {
+            clock.receive(source.follow_up(EPOCH + now, sequence), now + 1'000'000);
+        }
+        if ((sequence % 8) == 0) {
+            clock.receive(source.announce(), now);
+        }
+        while (clock.poll(now)) {
+        }
+        now += INTERVAL;
+    };
+    clock.receive(source.announce(), 0);
+    for (int i = 0; i < 320; ++i) {
+        send(static_cast<uint16_t>(i - 318), i != 319);  // ends with 0, and with 1, whose Follow_Up is lost
+    }
+    EXPECT_TRUE(clock.time(now).has_value());
+    now += INTERVAL * 4;
+    for (uint16_t i = 0; i < 40; ++i) {
+        send(i, true);
+        EXPECT_TRUE(clock.time(now).has_value());
+    }
 }
 
 TEST(ptp_earliest, a_master_with_another_time_is_followed_afresh)

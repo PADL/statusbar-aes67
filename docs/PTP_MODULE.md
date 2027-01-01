@@ -21,7 +21,7 @@ How PTP time is worked out from a master's Syncs is the class's template argumen
 | Estimator | For | Locks in | Accuracy |
 |---|---|---|---|
 | `AveragingEstimator` | Timestamps made by hardware or close to it | about a second | about the jitter |
-| `EarliestEstimator` | Software timestamps, and networks such as Wi-Fi that delay packets for long | about ten seconds | a small part of the jitter |
+| `EarliestEstimator` | Software timestamps, and networks such as Wi-Fi that delay packets for long | about twelve seconds | a small part of the jitter |
 
 ## Key types
 
@@ -84,7 +84,7 @@ void run(Clock& clock, Network& network)
 - A master is followed from its second Announce within four of its intervals
   (IEEE 1588-2008 Clause 9.3.2.5), and left three intervals after its last. Announce
   intervals of more than 16 s, the longest in the default profile, are read as 1 s. Five candidates
-  are kept, the best of those heard.
+  are kept, the best of those heard, but one that is late with its second Announce gives way.
 - Ranking is a single ordering of the data set members, then steps removed, then the
   sender's identity. That is simpler than IEEE 1588-2008 Figures 27 and 28, whose further
   cases are for boundary clocks.
@@ -94,7 +94,11 @@ void run(Clock& clock, Network& network)
   that still announces sends no Sync for ten seconds, or on a change of domain.
 - A step is believed once three Syncs in a row show it, and fewer are ignored. For
   `EarliestEstimator` a step back needs three seconds of them, as they may only be late, but a
-  step forward is believed at once, as no network delivers a Sync early.
+  step forward is believed at once, as no network delivers a Sync early. Any error of
+  more than 2 ms loses its lock for that second, and after five such seconds it starts again, at
+  the last rate that was good.
+- A Sync and its Follow_Up that come more than half a second apart are not paired, as the master
+  may have restarted in between.
 - A clock that has settled as the master keeps its own time as a follower-only clock, until a
   master's replaces it, or ten seconds without a Sync from one. A caller that wants no time
   but a master's looks at `state()`.

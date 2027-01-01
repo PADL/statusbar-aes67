@@ -59,8 +59,8 @@ struct Candidate
     [[nodiscard]] auto is_recent(int64_t now, int intervals) const noexcept -> bool;
 };
 
-/// The candidates. Each has a place of its own and the best are kept, so that one which announces too
-/// seldom to qualify does not keep the others out. Pointers are valid until the next non-const call.
+/// The candidates. Each has a place of its own and the best are kept, except that one which is late with
+/// its second Announce gives way to any other. Pointers are valid until the next non-const call.
 class CandidateTable
 {
   public:
@@ -81,8 +81,8 @@ class CandidateTable
 
   private:
     [[nodiscard]] auto find(PortIdentity const& port) noexcept -> Candidate*;
-    /// An unused place, or that of the worst if `rank` is better, or nullptr.
-    [[nodiscard]] auto make_place(MasterRank const& rank) noexcept -> Candidate*;
+    /// An unused place, or that of one which is late, or of the worst if `rank` is better, or nullptr.
+    [[nodiscard]] auto make_place(MasterRank const& rank, int64_t now) noexcept -> Candidate*;
 
     std::array<Candidate, CAPACITY> candidates_{};
 };

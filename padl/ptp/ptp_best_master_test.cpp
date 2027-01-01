@@ -107,6 +107,25 @@ TEST(ptp_best_master, one_of_middling_rank_has_the_place_of_the_worst)
     EXPECT_FALSE(note(table, worst, 1.2));
 }
 
+TEST(ptp_best_master, better_ones_that_announce_too_seldom_leave_a_place_for_one_that_does_not)
+{
+    CandidateTable table;
+    std::array<Source, CandidateTable::CAPACITY> seldom{};
+    for (size_t i = 0; i < seldom.size(); ++i) {
+        seldom[i] = Source{.id = static_cast<uint8_t>(i + 1), .priority = static_cast<uint8_t>(i + 10)};
+    }
+    Source regular{.id = 9, .priority = 100};
+    int qualified = 0;
+    for (int second = 0; second < 60; ++second) {
+        table.expire(second * SECOND);
+        for (auto& source : seldom) {  // all together, which leaves no place for most of the time
+            EXPECT_FALSE(((second % 5) == 0) && note(table, source, second));
+        }
+        qualified += note(table, regular, second + 0.5) ? 1 : 0;
+    }
+    EXPECT_TRUE(qualified > 10);
+}
+
 TEST(ptp_best_master, an_interval_out_of_reason_is_a_second)
 {
     EXPECT_TRUE(interval_ns(-3) == SECOND / 8);

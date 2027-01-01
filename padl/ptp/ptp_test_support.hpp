@@ -241,6 +241,24 @@ struct Source
         return to_bytes(message);
     }
     [[nodiscard]] auto delay_req() const -> TimestampMessage { return {.header = header(MessageType::delay_req, 7)}; }
+    [[nodiscard]] auto delay_resp(int64_t const received, PortIdentity const& requester, int8_t const log, uint16_t const sequence)
+        const -> std::vector<uint8_t>
+    {
+        DelayRespMessage message{.header = header(MessageType::delay_resp, sequence), .receive_timestamp = to_timestamp(received)};
+        message.header.log_interval = static_cast<uint8_t>(log);
+        message.requester = requester;
+        return to_bytes(message);
+    }
+    [[nodiscard]] auto two_step_sync(uint16_t const sequence) const -> std::vector<uint8_t>
+    {
+        TimestampMessage message{.header = header(MessageType::sync, sequence)};
+        message.header.flags = FLAG_TWO_STEP;
+        return to_bytes(message);
+    }
+    [[nodiscard]] auto follow_up(int64_t const origin, uint16_t const sequence) const -> std::vector<uint8_t>
+    {
+        return to_bytes(TimestampMessage{.header = header(MessageType::follow_up, sequence), .timestamp = to_timestamp(origin)});
+    }
     [[nodiscard]] auto sync(double const now_ns) -> std::vector<uint8_t>
     {
         return to_bytes(TimestampMessage{
@@ -271,6 +289,20 @@ void run(Network<Clock>& network, double const seconds, std::span<Source> const 
     for (double const end = network.now_ns() + (seconds * 1e9); network.now_ns() < end;) {
         step(network, sources);
     }
+}
+
+/// The flags of the next Announce of a node that is the master.
+template <typename Clock>
+[[nodiscard]] auto flags_announced_by(Network<Clock> const& network, Node<Clock>& node) -> int
+{
+    int64_t now = network.local(node);
+    for (int64_t const end = now + (2 * NS_PER_SECOND); now < end; now += 1'000'000) {
+        auto const message = node.clock.poll(now);
+        if (auto const announce = message ? parse_announce(message->bytes()) : std::nullopt) {
+            return announce->header.flags.get();
+        }
+    }
+    return -1;
 }
 
 template <typename Clock>

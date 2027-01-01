@@ -49,7 +49,6 @@ void AveragingEstimator::change_master() noexcept
         unstable_count_ = 0;
     }
     measured_delay_.reset();
-    is_on_master_ = false;
 }
 
 void AveragingEstimator::lose_lock() noexcept
@@ -79,15 +78,16 @@ auto AveragingEstimator::is_stray() noexcept -> bool
     return false;
 }
 
-void AveragingEstimator::on_sync(int64_t const origin, int64_t const arrival) noexcept
+auto AveragingEstimator::on_sync(int64_t const origin, int64_t const arrival) noexcept -> bool
 {
     last_error_ = origin + map_delay_ - map_.at(arrival);
     if (is_stray()) {
-        return;
+        return false;
     }
     update_rate(origin, arrival);
     update_delay();
     move_map(origin, arrival);
+    return true;
 }
 
 /// Puts the map on the master's time at a Sync.
@@ -96,7 +96,6 @@ void AveragingEstimator::move_map(int64_t const origin, int64_t const arrival) n
     map_.local = arrival;
     map_.ptp = origin + delay_;
     map_delay_ = delay_;
-    is_on_master_ = true;
 }
 
 void AveragingEstimator::update_rate(int64_t const origin, int64_t const arrival) noexcept
@@ -127,10 +126,11 @@ void AveragingEstimator::average_rate(int32_t const rate) noexcept
         return;
     }
     int64_t const difference = int64_t{rate} - map_.rate;
-    count_stable(magnitude(difference) < STABLE_RATE);
-    if (has_rate_) {
+    bool const is_stable = magnitude(difference) < STABLE_RATE;
+    if (is_stable) {
         map_.rate += static_cast<int32_t>(difference / RATE_WEIGHT);
     }
+    count_stable(is_stable);  // after which, if that loses lock, the rate is still a good one
 }
 
 void AveragingEstimator::count_stable(bool const is_stable) noexcept
@@ -145,7 +145,7 @@ void AveragingEstimator::count_stable(bool const is_stable) noexcept
 
 void AveragingEstimator::on_delay(int64_t const received, int64_t const sent) noexcept
 {
-    if (!has_rate_) {
+    if (!can_measure()) {
         return;  // the map may be far out by the time the request left
     }
     // The map says when the request left, but is off by the difference of the delay it includes and the true one
@@ -182,6 +182,8 @@ constexpr int FAST_UPDATES = 20;
 constexpr int LOCK_UPDATES = 6;
 constexpr size_t LOCK_DELAYS = 3;
 constexpr int LATE_WINDOWS = 3;         // in a row are not late: the master's time was stepped back
+constexpr int STEP_WINDOWS = 5;         // in a row with too great an error: the master's time was stepped
+constexpr int GOOD_WINDOWS = 20;        // in a row, after which an error no longer shows in the rate
 constexpr int UNANSWERED_REQUESTS = 8;  // before locking without a path delay
 constexpr int32_t MAX_EARLIEST_RATE = static_cast<int32_t>((int64_t{1} << TimeMap::RATE_BITS) / 2000);  // 500 ppm
 
@@ -204,21 +206,31 @@ constexpr Gains SLOW{.time = 2'108'287, .rate = 66'234};
 void EarliestEstimator::change_master() noexcept
 {
     has_window_ = false;
-    is_on_master_ = false;
     late_count_ = 0;
     trip_count_ = 0;
+    drop_trips();
     request_count_ = 0;
     if (!is_locked_) {
         map_.rate = locked_rate_;
         update_count_ = 0;
+        good_count_ = 0;
+        bad_count_ = 0;
     }
 }
 
 void EarliestEstimator::lose_lock() noexcept
 {
-    locked_rate_ = is_locked_ ? map_.rate : locked_rate_;
+    keep_rate();
     is_locked_ = false;
     change_master();
+}
+
+/// Notes the rate as good, unless an error has lately disturbed it.
+void EarliestEstimator::keep_rate() noexcept
+{
+    if (is_locked_ && (good_count_ == GOOD_WINDOWS)) {
+        locked_rate_ = map_.rate;
+    }
 }
 
 auto EarliestEstimator::map() const noexcept -> TimeMap
@@ -232,7 +244,6 @@ void EarliestEstimator::begin(int64_t const origin, int64_t const arrival) noexc
         map_ = TimeMap{.local = arrival, .ptp = origin, .rate = locked_rate_};
         update_count_ = 1;
         delay_ = 0;
-        is_on_master_ = true;
     }
     open_window(arrival);
 }
@@ -244,15 +255,15 @@ void EarliestEstimator::open_window(int64_t const arrival) noexcept
     earliest_ = NOT_SEEN;
 }
 
-void EarliestEstimator::on_sync(int64_t const origin, int64_t const arrival) noexcept
+auto EarliestEstimator::on_sync(int64_t const origin, int64_t const arrival) noexcept -> bool
 {
     if (!has_window_) {
         begin(origin, arrival);
     }
-    earliest_ = std::max(earliest_, origin - map_.at(arrival));
-    if ((arrival - window_start_) >= WINDOW) {
-        end_window(arrival);
-    }
+    int64_t const error = origin - map_.at(arrival);
+    earliest_ = std::max(earliest_, error);
+    bool const is_followed = ((arrival - window_start_) >= WINDOW) && end_window(arrival);
+    return is_followed && (magnitude(error) < WINDOW_STEP);  // else it was stepped since the earliest
 }
 
 auto EarliestEstimator::is_settled() const noexcept -> bool
@@ -261,33 +272,52 @@ auto EarliestEstimator::is_settled() const noexcept -> bool
     return (update_count_ >= LOCK_UPDATES) && has_delay;
 }
 
+/// Counts the windows in a row that were good, or that were not.
+void EarliestEstimator::count(int64_t const error) noexcept
+{
+    bool const is_good = magnitude(error) < LOCK_ERROR;
+    good_count_ = is_good ? std::min(good_count_ + 1, GOOD_WINDOWS) : 0;
+    bad_count_ = is_good ? 0 : (bad_count_ + 1);
+    if (!is_good) {
+        drop_trips();
+    }
+}
+
+auto EarliestEstimator::is_step(int64_t const error) const noexcept -> bool
+{
+    bool const is_lasting = (bad_count_ >= STEP_WINDOWS) && (update_count_ == FAST_UPDATES);
+    return is_lasting || (magnitude(error) > WINDOW_STEP);
+}
+
 auto EarliestEstimator::is_late(int64_t const error) noexcept -> bool
 {
     late_count_ = (error < -LOCK_ERROR) ? (late_count_ + 1) : 0;
     return (late_count_ > 0) && (late_count_ < LATE_WINDOWS);
 }
 
-void EarliestEstimator::end_window(int64_t const arrival) noexcept
+/// Whether the map was good enough to be corrected by this window.
+auto EarliestEstimator::end_window(int64_t const arrival) noexcept -> bool
 {
-    int64_t const error = earliest_;
-    last_error_ = error;
-    if (is_late(error)) {
+    last_error_ = earliest_;
+    count(last_error_);
+    if (is_late(last_error_)) {
         open_window(arrival);  // nothing to go by, so coast
-        return;
+        return false;
     }
-    if (magnitude(error) > WINDOW_STEP) {
+    if (is_step(last_error_)) {
         lose_lock();  // the master's time was stepped, or is not the last one's
-        return;
+        return false;
     }
-    follow(arrival, error);
+    follow(arrival, last_error_);
+    return true;
 }
 
 /// Corrects the map by a window's error, and says whether it is still good.
 void EarliestEstimator::follow(int64_t const arrival, int64_t const error) noexcept
 {
-    locked_rate_ = is_locked_ ? map_.rate : locked_rate_;
+    keep_rate();
+    use_trips();
     steer(arrival, error);
-    is_on_master_ = true;
     is_locked_ = (magnitude(error) < LOCK_ERROR) && (is_locked_ || is_settled());
 }
 
@@ -317,7 +347,25 @@ void EarliestEstimator::on_delay(int64_t const received, int64_t const sent) noe
     }
     request_count_ = 0;  // it does answer
     if (update_count_ >= LOCK_UPDATES) {
-        add_trip(trip);
+        new_trip_ = std::min(new_trip_.value_or(trip), trip);
+    }
+}
+
+void EarliestEstimator::drop_trips() noexcept
+{
+    new_trip_.reset();
+    held_trip_.reset();
+}
+
+/// Uses a trip only once the window after it agrees with the map too: the master's time may have been
+/// stepped back before it answered, which the window that it came in need not show.
+void EarliestEstimator::use_trips() noexcept
+{
+    auto const trip = std::exchange(held_trip_, std::exchange(new_trip_, std::nullopt));
+    // once there is a delay, it is better than one measured while the map is on its way back from an error
+    bool const has_delay = (trip_count_ >= LOCK_DELAYS) && (update_count_ == FAST_UPDATES);
+    if (trip && ((good_count_ == GOOD_WINDOWS) || (!has_delay))) {
+        add_trip(*trip);
     }
 }
 

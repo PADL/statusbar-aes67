@@ -95,12 +95,14 @@ class OrdinaryClock
     struct PendingSync
     {
         uint16_t sequence{0};
-        int64_t arrival{0};
+        int64_t arrival{0};  ///< of the Sync, or until then of its Follow_Up
         int64_t origin{0};
         int64_t correction{0};
         bool has_arrival{false};
         bool has_origin{false};
 
+        /// Whether this is of the Sync that a message which came then is of, and not an earlier one's.
+        [[nodiscard]] auto is_of(uint16_t other, int64_t when) const noexcept -> bool;
         /// Adds a Sync or its Follow_Up. True if that completes it; a repeat of either changes nothing.
         auto add(TimestampMessage const& message, int64_t when) noexcept -> bool;
     };

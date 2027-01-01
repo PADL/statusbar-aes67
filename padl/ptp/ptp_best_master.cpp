@@ -7,6 +7,12 @@
 
 namespace padl::ptp {
 
+namespace {
+
+constexpr int LATE_INTERVALS = 2;  // without a second Announce, after which another may have the place
+
+}  // namespace
+
 auto MasterRank::from(AnnounceMessage const& announce) noexcept -> MasterRank
 {
     return MasterRank{
@@ -58,11 +64,16 @@ auto CandidateTable::find(PortIdentity const& port) noexcept -> Candidate*
     return (found == candidates_.end()) ? nullptr : &*found;
 }
 
-auto CandidateTable::make_place(MasterRank const& rank) noexcept -> Candidate*
+auto CandidateTable::make_place(MasterRank const& rank, int64_t const now) noexcept -> Candidate*
 {
     auto* const unused = std::ranges::find(candidates_, 0, &Candidate::announce_count);
     if (unused != candidates_.end()) {
         return &*unused;
+    }
+    auto* const late = std::ranges::find_if(
+        candidates_, [now](Candidate const& it) { return (it.announce_count == 1) && (!it.is_recent(now, LATE_INTERVALS)); });
+    if (late != candidates_.end()) {
+        return &*late;
     }
     auto* const worst = std::ranges::max_element(candidates_, {}, &Candidate::rank);
     return (rank < worst->rank) ? &*worst : nullptr;
@@ -76,7 +87,7 @@ auto CandidateTable::note(AnnounceMessage const& announce, int64_t const arrival
         bool const is_repeat = known->sequence == heard.sequence;
         return is_repeat ? nullptr : &(*known = heard);
     }
-    if (Candidate* const place = make_place(heard.rank)) {
+    if (Candidate* const place = make_place(heard.rank, arrival)) {
         *place = heard;
     }
     return nullptr;

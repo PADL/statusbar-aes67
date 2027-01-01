@@ -395,11 +395,11 @@ TEST(ptp_clock, a_long_path_delay_measured_after_lock_does_not_lose_it)
     AveragingEstimator estimator{TimeMap{}};
     int64_t now = 0;
     for (int i = 0; i < 16; ++i, now += NS_PER_SECOND / 8) {
-        estimator.on_sync(now - DELAY, now);
+        (void)estimator.on_sync(now - DELAY, now);
     }
     EXPECT_TRUE(estimator.is_locked());
     estimator.on_delay(now + DELAY, now);
-    estimator.on_sync(now - DELAY, now);
+    (void)estimator.on_sync(now - DELAY, now);
     EXPECT_TRUE(estimator.is_locked() && (estimator.path_delay() == DELAY) && (estimator.map().at(now) == now));
 }
 
@@ -450,7 +450,7 @@ TEST(ptp_clock, a_step_of_the_master_does_not_spoil_the_path_delay)
         AveragingEstimator estimator{TimeMap{}};
         int64_t now = 0;
         for (int i = 0; i < 16; ++i, now += INTERVAL) {
-            estimator.on_sync(now - DELAY, now);
+            (void)estimator.on_sync(now - DELAY, now);
             estimator.on_delay(now + DELAY, now);
         }
         EXPECT_TRUE(estimator.is_locked() && (estimator.path_delay() == DELAY));
@@ -458,7 +458,7 @@ TEST(ptp_clock, a_step_of_the_master_does_not_spoil_the_path_delay)
             if (i == answered_at) {
                 estimator.on_delay(now - (INTERVAL / 2) + STEP + DELAY, now - (INTERVAL / 2));
             }
-            estimator.on_sync(now + STEP - DELAY, now);
+            (void)estimator.on_sync(now + STEP - DELAY, now);
             EXPECT_TRUE(std::abs(estimator.path_delay() - DELAY) < 100);
         }
         EXPECT_TRUE(estimator.is_locked() && (std::abs(estimator.map().at(now) - now - STEP) < 100));
@@ -468,10 +468,93 @@ TEST(ptp_clock, a_step_of_the_master_does_not_spoil_the_path_delay)
 TEST(ptp_clock, the_path_delay_is_not_measured_before_the_rate)
 {
     AveragingEstimator estimator{TimeMap{}};
-    estimator.on_sync(NS_PER_SECOND, 0);
+    (void)estimator.on_sync(NS_PER_SECOND, 0);
     estimator.on_delay((2 * NS_PER_SECOND) + 100'000, NS_PER_SECOND);  // 100 ppm in a second, not a delay
-    estimator.on_sync((2 * NS_PER_SECOND) + 100'000, NS_PER_SECOND);
+    (void)estimator.on_sync((2 * NS_PER_SECOND) + 100'000, NS_PER_SECOND);
     EXPECT_TRUE(estimator.path_delay() == 0);
+}
+
+TEST(ptp_clock, the_path_delay_is_known_soon_although_requests_may_be_seldom)
+{
+    constexpr int64_t DELAY = 50'000;
+    for (uint8_t id = 1; id < 100; ++id) {  // whose requests are at other times
+        OrdinaryClock<AveragingEstimator> clock{{.identity = identity(id), .is_follower_only = true}, 0};
+        Source source{.id = 100, .priority = 1};
+        clock.receive(source.announce(), 0);
+        clock.receive(source.announce(), NS_PER_SECOND);
+        for (int64_t now = NS_PER_SECOND; now < 4 * NS_PER_SECOND; now += NS_PER_SECOND / 1000) {
+            if ((now % NS_PER_SECOND) == 0) {
+                clock.receive(source.announce(), now);
+            }
+            if ((now % (NS_PER_SECOND / 8)) == 0) {
+                clock.receive(source.sync(static_cast<double>(now + EPOCH - DELAY)), now);
+            }
+            if (auto const request = clock.poll(now)) {
+                clock.sent(now);
+                auto const header = parse_header(request->bytes()).value_or(MessageHeader{});
+                clock.receive(source.delay_resp(now + EPOCH + DELAY, header.source, 5, header.sequence.get()), now);
+            }
+        }
+        EXPECT_TRUE(clock.time(4 * NS_PER_SECOND).has_value());
+        EXPECT_TRUE(std::abs(clock.path_delay() - DELAY) < 100);
+    }
+}
+
+TEST(ptp_clock, a_rate_that_loses_lock_is_not_kept)
+{
+    AveragingEstimator estimator{TimeMap{}};
+    int64_t now = NS_PER_SECOND;
+    int64_t origin = NS_PER_SECOND;
+    for (int i = 0; i < 40; ++i) {
+        bool const is_slewing = i >= 30;
+        (void)estimator.on_sync(origin, now);
+        now += NS_PER_SECOND / 8;
+        origin += (NS_PER_SECOND / 8) + (is_slewing ? 187'500 : 0);  // 1500 ppm
+        if ((i >= 30) && (!estimator.is_locked())) {
+            break;
+        }
+    }
+    EXPECT_FALSE(estimator.is_locked());
+    estimator.change_master();
+    EXPECT_TRUE(std::abs(estimator.map().parts_per_billion()) < 1000);
+}
+
+TEST(ptp_clock, follow_ups_that_come_after_the_next_sync_are_used)
+{
+    OrdinaryClock<AveragingEstimator> clock{{.identity = identity(1), .is_follower_only = true}, 0};
+    Source source{.id = 100, .priority = 1};
+    clock.receive(source.announce(), 0);
+    clock.receive(source.announce(), 1);
+    constexpr int64_t INTERVAL = NS_PER_SECOND / 8;
+    for (uint16_t i = 0; i < 40; ++i) {
+        int64_t const now = i * INTERVAL;
+        clock.receive(source.two_step_sync(i), now);
+        if (i > 0) {
+            clock.receive(source.follow_up(EPOCH + now - INTERVAL, static_cast<uint16_t>(i - 1)), now + 1'000'000);
+        }
+        if ((i % 8) == 0) {
+            clock.receive(source.announce(), now);
+        }
+    }
+    EXPECT_TRUE(clock.time(40 * INTERVAL).has_value());
+    EXPECT_TRUE(std::abs(clock.time(40 * INTERVAL).value_or(TimeMap{}).at(40 * INTERVAL) - EPOCH - (40 * INTERVAL)) < 100);
+}
+
+TEST(ptp_clock, a_master_that_begins_another_timescale_and_goes_leaves_the_last_ones)
+{
+    Net net;
+    auto& node = net.add(0, 1000);
+    std::array sources{Source{.id = 20, .priority = 100}};
+    run(net, 20, sources);
+    sources[0].flags = FLAG_PTP_TIMESCALE;
+    sources[0].next_sync = NEVER;
+    net.deliver(sources[0].announce());
+    net.deliver(sources[0].sync(net.now_ns() + 1.79e18));
+    sources[0].next_announce = NEVER;
+    net.run(20);
+    EXPECT_TRUE(node.clock.state() == PortState::master);
+    EXPECT_TRUE(std::abs(static_cast<double>(net.time_of(node)) - net.now_ns()) < 1e6);
+    EXPECT_TRUE(flags_announced_by(net, node) == 0);
 }
 
 TEST(ptp_clock, every_master_has_to_be_stable_by_itself)
@@ -480,7 +563,7 @@ TEST(ptp_clock, every_master_has_to_be_stable_by_itself)
     int64_t now = NS_PER_SECOND;
     auto const sync = [&](int const count) {
         for (int i = 0; i < count; ++i, now += NS_PER_SECOND / 8) {
-            estimator.on_sync(now, now);
+            (void)estimator.on_sync(now, now);
         }
     };
     sync(7);

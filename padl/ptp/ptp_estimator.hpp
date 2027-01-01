@@ -22,11 +22,11 @@ concept TimeEstimator = std::constructible_from<E, TimeMap> && requires(E estima
     { E::PENDING_SYNCS } -> std::convertible_to<size_t>;  // how many may be waiting for their Follow_Up
     estimator.change_master();                            // the next Sync is another master's; coasts until then
     estimator.lose_lock();
-    estimator.on_sync(time, time);                  // the master's time, with corrections, and when it arrived here
-    estimator.on_delay_request();                   // one was sent, whether or not it is answered
-    estimator.on_delay(time, time);                 // when the master received one, less corrections, and when it left here
-    { view.has_sync() } -> std::same_as<bool>;      // from this master
-    { view.is_on_master() } -> std::same_as<bool>;  // the map is of this master's time, not the last one's
+    // the master's time, with corrections, and when it arrived here; whether the map is now of that time
+    { estimator.on_sync(time, time) } -> std::same_as<bool>;
+    estimator.on_delay_request();                  // one was sent, whether or not it is answered
+    estimator.on_delay(time, time);                // when the master received one, less corrections, and when it left here
+    { view.can_measure() } -> std::same_as<bool>;  // it has enough from this master to use a delay
     { view.is_locked() } -> std::same_as<bool>;
     { view.map() } -> std::same_as<TimeMap>;
     { view.path_delay() } -> std::same_as<int64_t>;
@@ -38,7 +38,7 @@ concept TimeEstimator = std::constructible_from<E, TimeMap> && requires(E estima
 class AveragingEstimator
 {
   public:
-    static constexpr size_t PENDING_SYNCS = 1;
+    static constexpr size_t PENDING_SYNCS = 2;  // a Follow_Up may come after the next Sync
 
     explicit AveragingEstimator(TimeMap const& start) noexcept
         : map_{start}
@@ -46,12 +46,11 @@ class AveragingEstimator
 
     void change_master() noexcept;
     void lose_lock() noexcept;
-    void on_sync(int64_t origin, int64_t arrival) noexcept;
+    [[nodiscard]] auto on_sync(int64_t origin, int64_t arrival) noexcept -> bool;
     void on_delay_request() noexcept {}
     void on_delay(int64_t received, int64_t sent) noexcept;
 
-    [[nodiscard]] auto has_sync() const noexcept -> bool { return has_previous_; }
-    [[nodiscard]] auto is_on_master() const noexcept -> bool { return is_on_master_; }
+    [[nodiscard]] auto can_measure() const noexcept -> bool { return has_previous_ && has_rate_; }
     [[nodiscard]] auto is_locked() const noexcept -> bool { return is_locked_; }
     [[nodiscard]] auto map() const noexcept -> TimeMap { return map_; }
     [[nodiscard]] auto path_delay() const noexcept -> int64_t { return delay_; }
@@ -73,7 +72,6 @@ class AveragingEstimator
     bool has_previous_{false};
     bool has_rate_{false};
     bool has_delay_{false};
-    bool is_on_master_{false};
     bool is_locked_{false};
     int stable_count_{0};
     int unstable_count_{0};
@@ -87,7 +85,7 @@ class AveragingEstimator
 
 /// For timestamps made by software, on networks such as Wi-Fi that can delay every packet for tenths of
 /// a second. That can only make a Sync late, so this follows the least delayed in each second. It locks in
-/// about ten seconds.
+/// about twelve seconds.
 class EarliestEstimator
 {
   public:
@@ -99,12 +97,11 @@ class EarliestEstimator
 
     void change_master() noexcept;
     void lose_lock() noexcept;
-    void on_sync(int64_t origin, int64_t arrival) noexcept;
+    [[nodiscard]] auto on_sync(int64_t origin, int64_t arrival) noexcept -> bool;
     void on_delay_request() noexcept { ++request_count_; }
     void on_delay(int64_t received, int64_t sent) noexcept;
 
-    [[nodiscard]] auto has_sync() const noexcept -> bool { return has_window_; }
-    [[nodiscard]] auto is_on_master() const noexcept -> bool { return is_on_master_; }
+    [[nodiscard]] auto can_measure() const noexcept -> bool { return has_window_; }
     [[nodiscard]] auto is_locked() const noexcept -> bool { return is_locked_; }
     [[nodiscard]] auto map() const noexcept -> TimeMap;
     /// Half the shortest of the last 16 round trips.
@@ -116,8 +113,13 @@ class EarliestEstimator
     void begin(int64_t origin, int64_t arrival) noexcept;
     void open_window(int64_t arrival) noexcept;
     [[nodiscard]] auto is_settled() const noexcept -> bool;
+    void count(int64_t error) noexcept;
+    [[nodiscard]] auto is_step(int64_t error) const noexcept -> bool;
     [[nodiscard]] auto is_late(int64_t error) noexcept -> bool;
-    void end_window(int64_t arrival) noexcept;
+    [[nodiscard]] auto end_window(int64_t arrival) noexcept -> bool;
+    void keep_rate() noexcept;
+    void drop_trips() noexcept;
+    void use_trips() noexcept;
     void follow(int64_t arrival, int64_t error) noexcept;
     void add_trip(int64_t trip) noexcept;
     void steer(int64_t arrival, int64_t error) noexcept;
@@ -126,15 +128,18 @@ class EarliestEstimator
     int32_t locked_rate_{0};  ///< the last that was good, to go on at if the next never is
     int64_t last_error_{0};
     bool has_window_{false};
-    bool is_on_master_{false};
     bool is_locked_{false};
     int64_t window_start_{0};
     int64_t earliest_{0};  ///< how far the master's time is ahead of the map's, by the window's least delayed Sync
     int update_count_{0};
+    int good_count_{0};
+    int bad_count_{0};
     int late_count_{0};  ///< windows in a row in which every Sync was late
     int request_count_{0};
     size_t trip_count_{0};
     std::array<int64_t, 16> trips_{};
+    std::optional<int64_t> new_trip_;   ///< the shortest in this window
+    std::optional<int64_t> held_trip_;  ///< and in the last, to use if this one agrees with the map too
     int64_t delay_{0};
 };
 

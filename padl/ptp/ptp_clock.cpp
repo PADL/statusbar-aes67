@@ -20,7 +20,8 @@ constexpr int64_t SETTLE_TIME = 5 * NS_PER_SECOND;     // others follow a new ma
 constexpr int64_t MAX_LISTENING = 20 * NS_PER_SECOND;  // more than the longest Announce interval
 constexpr int8_t MAX_REQUEST_LOG_INTERVAL = 6;
 constexpr int64_t SYNC_TIMEOUT = 10 * NS_PER_SECOND;
-constexpr uint16_t MAX_STEPS_REMOVED = 255;  // IEEE 1588-2008 Clause 9.3.2.5
+constexpr int64_t MAX_PENDING = NS_PER_SECOND / 2;  // between a Sync and its Follow_Up; no master restarts as soon
+constexpr uint16_t MAX_STEPS_REMOVED = 255;         // IEEE 1588-2008 Clause 9.3.2.5
 
 template <typename Message>
 [[nodiscard]] auto outgoing(Message const& message) noexcept -> OutgoingMessage
@@ -247,6 +248,12 @@ void OrdinaryClock<Estimator>::refresh_master(AnnounceMessage const& announce, i
 }
 
 template <TimeEstimator Estimator>
+auto OrdinaryClock<Estimator>::PendingSync::is_of(uint16_t const other, int64_t const when) const noexcept -> bool
+{
+    return (sequence == other) && ((when - arrival) < MAX_PENDING);
+}
+
+template <TimeEstimator Estimator>
 auto OrdinaryClock<Estimator>::PendingSync::add(TimestampMessage const& message, int64_t const when) noexcept -> bool
 {  // NOLINT(statusbar-block-statements): one message's fields, checked and then stored
     bool const is_sync = message.header.type() == MessageType::sync;
@@ -272,13 +279,12 @@ void OrdinaryClock<Estimator>::receive_sync(TimestampMessage const& message, int
 {
     uint16_t const sequence = message.header.sequence.get();
     PendingSync& pending = pending_[sequence % pending_.size()];
-    if (pending.sequence != sequence) {
-        pending = PendingSync{.sequence = sequence};
+    if (!pending.is_of(sequence, arrival)) {
+        pending = PendingSync{.sequence = sequence, .arrival = arrival};
     }
     if (pending.add(message, arrival)) {
-        estimator_.on_sync(pending.origin + pending.correction, pending.arrival);
         last_sync_ = std::max(last_sync_, pending.arrival);
-        if (estimator_.is_on_master()) {
+        if (estimator_.on_sync(pending.origin + pending.correction, pending.arrival)) {
             is_ptp_timescale_ = master_.is_ptp_timescale;
             has_own_time_ = false;
         }
@@ -309,8 +315,7 @@ void OrdinaryClock<Estimator>::receive_delay_resp(DelayRespMessage const& messag
     }
     request_interval_ = std::max(
         interval_ns(static_cast<int8_t>(message.header.log_interval.get()), MAX_REQUEST_LOG_INTERVAL), MIN_REQUEST_INTERVAL);
-    // without a Sync from this master there is nothing to compare with
-    if (estimator_.has_sync()) {
+    if (estimator_.can_measure()) {
         estimator_.on_delay(*received - message.header.correction_ns(), *requested_at_);
     }
     requested_at_.reset();
@@ -367,8 +372,8 @@ auto OrdinaryClock<Estimator>::poll_follower(int64_t const now) noexcept -> std:
     if ((now - last_sync_) > SYNC_TIMEOUT) {
         lose_time();
     }
-    if (now < next_request_) {
-        return std::nullopt;
+    if ((now < next_request_) || (!estimator_.can_measure())) {
+        return std::nullopt;  // an answer that cannot be used yet would put off the next
     }
     next_request_ = now + next_request_delay();
     return make_delay_req();
