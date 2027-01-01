@@ -21,7 +21,7 @@ How PTP time is worked out from a master's Syncs is the class's template argumen
 | Estimator | For | Locks in | Accuracy |
 |---|---|---|---|
 | `AveragingEstimator` | Timestamps made by hardware or close to it | about a second | about the jitter |
-| `EarliestEstimator` | Software timestamps, and networks such as Wi-Fi that delay packets for long | about twelve seconds | a small part of the jitter |
+| `EarliestEstimator` | Software timestamps, and networks such as Wi-Fi that delay packets for long | about five seconds on a quiet network, seven or more on another | a small part of the jitter |
 
 ## Key types
 
@@ -109,8 +109,9 @@ void run(Clock& clock, Network& network)
 - As a master it announces itself as a free-running clock of class 248 with priorities of 250 and
   248, so that nearly any other is preferred. Its timescale is announced as
   arbitrary unless `is_ptp_timescale` says that `start_time` is TAI, or the time is that of a master that said so.
-- `EarliestEstimator` does not report lock until three round trips have been measured, or eight
-  requests have gone unanswered.
+- `EarliestEstimator` does not report lock until two round trips have been measured, or eight
+  requests have gone unanswered, and it has corrected the map four times. Three are enough on a quiet
+  network: one with three Syncs or more in each of the last two seconds, all within 250 us of the map.
 - Fuzzing: `ptp_clock_fuzzer` has both kinds of clock receive, poll and be reconfigured.
 
 ## Further reading
