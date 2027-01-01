@@ -74,7 +74,10 @@ Checks: >
   -bugprone-exception-escape,
   -cppcoreguidelines-no-malloc,
   -cppcoreguidelines-pro-bounds-avoid-unchecked-container-access,
-  -readability-uppercase-literal-suffix
+  -readability-uppercase-literal-suffix,
+  statusbar-explicit-parentheses,
+  statusbar-condition-terms,
+  statusbar-unchecked-calls
 
 WarningsAsErrors: '*'
 
