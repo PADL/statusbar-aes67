@@ -85,6 +85,10 @@ class OrdinaryClock
     [[nodiscard]] auto master() const noexcept -> MasterRank const& { return master_; }
     /// The delay from the master, one way, in nanoseconds: the last master's until this one's is measured.
     [[nodiscard]] auto path_delay() const noexcept -> int64_t { return estimator_.path_delay(); }
+    /// For diagnosis: how far ahead the master was when it was last compared, in nanoseconds.
+    [[nodiscard]] auto last_error() const noexcept -> int64_t { return estimator_.last_error(); }
+    /// For diagnosis: when the last Sync arrived, or when this state began if none has since.
+    [[nodiscard]] auto last_sync() const noexcept -> int64_t { return last_sync_; }
 
   private:
     /// A Sync and the time it was sent, which for a two-step master is in a Follow_Up.

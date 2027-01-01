@@ -30,6 +30,7 @@ constexpr int64_t NOT_SEEN = std::numeric_limits<int64_t>::min();
 namespace {
 
 constexpr int64_t STEP = 1'000'000;  // a master whose time differs by more is on another timescale
+constexpr int STEP_COUNT = 3;        // Syncs in a row that do, once locked to it; one may just be late
 constexpr int RATE_WEIGHT = 32;
 constexpr int DELAY_WEIGHT = 32;
 constexpr int32_t STABLE_RATE = int32_t{1} << (TimeMap::RATE_BITS - 10);  // between Syncs, 977 ppm
@@ -55,12 +56,28 @@ void AveragingEstimator::lose_lock() noexcept
     has_rate_ = false;
     stable_count_ = 0;
     unstable_count_ = 0;
+    step_count_ = 0;
+}
+
+/// Whether a Sync is one to ignore. If it shows a step instead, loses lock, to start from it.
+auto AveragingEstimator::is_stray() noexcept -> bool
+{
+    step_count_ = (magnitude(last_error_) > STEP) ? (step_count_ + 1) : 0;
+    bool const is_known = is_locked_ && has_previous_;  // otherwise this is a new master's first
+    if ((step_count_ > 0) && is_known && (step_count_ < STEP_COUNT)) {
+        return true;
+    }
+    if (step_count_ > 0) {
+        lose_lock();
+    }
+    return false;
 }
 
 void AveragingEstimator::on_sync(int64_t const origin, int64_t const arrival) noexcept
 {
-    if (magnitude(origin + map_delay_ - map_.at(arrival)) > STEP) {
-        lose_lock();
+    last_error_ = origin + map_delay_ - map_.at(arrival);
+    if (is_stray()) {
+        return;
     }
     update_rate(origin, arrival);
     map_.local = arrival;
@@ -224,6 +241,7 @@ auto EarliestEstimator::is_late(int64_t const error) noexcept -> bool
 void EarliestEstimator::end_window(int64_t const arrival) noexcept
 {
     int64_t const error = earliest_;
+    last_error_ = error;
     if (is_late(error)) {
         open_window(arrival);  // nothing to go by, so coast
         return;

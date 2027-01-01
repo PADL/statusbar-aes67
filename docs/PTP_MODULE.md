@@ -89,8 +89,10 @@ void run(Clock& clock, Network& network)
   cases are for boundary clocks.
 - When its master goes, the clock coasts: `time()` goes on at the rate that was last
   measured, without a limit, and so does this clock's time if it becomes the master. A
-  caller that must know looks at `state()`. Lock is lost if the time is stepped (`EarliestEstimator` waits for three seconds of it, if back), if a master that still
-  announces sends no Sync for ten seconds, or on a change of domain.
+  caller that must know looks at `state()`. Lock is lost if the time is stepped, if a master
+  that still announces sends no Sync for ten seconds, or on a change of domain.
+- A step is believed once three Syncs in a row show it, or for `EarliestEstimator` and a step
+  back, three seconds of them. Fewer are ignored as late.
 - As a master it announces itself as a free-running clock of class 248 with priorities of 250 and
   248, so that nearly any other is preferred. Its timescale is announced as
   arbitrary unless `is_ptp_timescale` says that `start_time` is TAI, or the time is that of a master that said so.

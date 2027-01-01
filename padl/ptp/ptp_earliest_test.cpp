@@ -150,6 +150,7 @@ TEST(ptp_earliest, a_round_trip_out_of_reason_is_ignored)
         estimator.on_delay_request();
         estimator.on_delay(now + (37 * NS_PER_SECOND), now);
     }
+    EXPECT_TRUE(estimator.last_error() == 0);
     EXPECT_TRUE(estimator.is_locked() && (estimator.path_delay() == 0));
     EXPECT_TRUE(std::abs(estimator.map().at(now) - now) < 1000);
 }

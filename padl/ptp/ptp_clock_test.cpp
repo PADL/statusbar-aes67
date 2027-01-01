@@ -419,6 +419,41 @@ TEST(ptp_clock, a_repeated_sync_moves_nothing)
     EXPECT_TRUE(std::abs(net.time_of(node) - before - 500'000'000) < 1000);
 }
 
+TEST(ptp_clock, a_late_sync_or_two_neither_lose_lock_nor_move_the_time_but_a_step_is_followed)
+{
+    Net net;
+    auto& node = net.add(0, 1000, true);
+    std::array sources{Source{.id = 20, .priority = 100}};
+    run(net, 10, sources);
+    sources[0].next_sync = NEVER;
+    for (int i = 0; i < 2; ++i) {
+        net.run(0.125);
+        net.deliver(sources[0].sync(net.now_ns() - 5e6));
+        EXPECT_TRUE(net.is_valid(node));
+        EXPECT_TRUE(std::abs(static_cast<double>(net.time_of(node)) - net.now_ns()) < 1000);
+    }
+    for (int i = 0; i < 16; ++i) {
+        net.run(0.125);
+        net.deliver(sources[0].sync(net.now_ns() + 7e9));
+        EXPECT_TRUE((i != 2) || (!net.is_valid(node)));
+    }
+    EXPECT_TRUE(net.is_valid(node));
+    EXPECT_TRUE(std::abs(static_cast<double>(net.time_of(node)) - (net.now_ns() + 7e9)) < 1000);
+}
+
+TEST(ptp_clock, the_last_sync_and_its_error_can_be_read)
+{
+    Net net;
+    auto& node = net.add(0, 1000, true);
+    std::array sources{Source{.id = 20, .priority = 100}};
+    run(net, 10, sources);
+    sources[0].next_sync = NEVER;
+    net.run(0.5);
+    net.deliver(sources[0].sync(net.now_ns() + 50'000));
+    EXPECT_TRUE(std::abs(node.clock.last_error() - 50'000) < 100);
+    EXPECT_TRUE(node.clock.last_sync() == net.local(node));
+}
+
 TEST(ptp_clock, a_rate_that_never_locked_is_not_kept)
 {
     Net net;

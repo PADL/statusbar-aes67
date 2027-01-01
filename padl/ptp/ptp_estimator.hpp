@@ -28,6 +28,7 @@ concept TimeEstimator = std::constructible_from<E, TimeMap> && requires(E estima
     { view.is_locked() } -> std::same_as<bool>;
     { view.map() } -> std::same_as<TimeMap>;
     { view.path_delay() } -> std::same_as<int64_t>;
+    { view.last_error() } -> std::same_as<int64_t>;
 };
 
 /// For timestamps made by hardware, or close to it. Follows every Sync and averages the rate, so it
@@ -51,8 +52,11 @@ class AveragingEstimator
     [[nodiscard]] auto is_locked() const noexcept -> bool { return is_locked_; }
     [[nodiscard]] auto map() const noexcept -> TimeMap { return map_; }
     [[nodiscard]] auto path_delay() const noexcept -> int64_t { return delay_; }
+    /// How far ahead of the map the master was when it was last compared.
+    [[nodiscard]] auto last_error() const noexcept -> int64_t { return last_error_; }
 
   private:
+    [[nodiscard]] auto is_stray() noexcept -> bool;
     void update_rate(int64_t origin, int64_t arrival) noexcept;
     void compare(int64_t elapsed, int64_t gained) noexcept;
     void average_rate(int32_t rate) noexcept;
@@ -60,12 +64,14 @@ class AveragingEstimator
 
     TimeMap map_;
     int32_t locked_rate_{0};  ///< the last that was good, to go on at if the next never is
+    int64_t last_error_{0};
     bool has_previous_{false};
     bool has_rate_{false};
     bool has_delay_{false};
     bool is_locked_{false};
     int stable_count_{0};
     int unstable_count_{0};
+    int step_count_{0};
     int64_t previous_origin_{0};
     int64_t previous_arrival_{0};
     int64_t delay_{0};
@@ -95,6 +101,8 @@ class EarliestEstimator
     [[nodiscard]] auto map() const noexcept -> TimeMap;
     /// Half the shortest of the last 16 round trips.
     [[nodiscard]] auto path_delay() const noexcept -> int64_t { return delay_; }
+    /// How far ahead of the map the master was when it was last compared.
+    [[nodiscard]] auto last_error() const noexcept -> int64_t { return last_error_; }
 
   private:
     void begin(int64_t origin, int64_t arrival) noexcept;
@@ -106,6 +114,7 @@ class EarliestEstimator
 
     TimeMap map_;             ///< behind by the path delay
     int32_t locked_rate_{0};  ///< the last that was good, to go on at if the next never is
+    int64_t last_error_{0};
     bool has_window_{false};
     bool is_locked_{false};
     int64_t window_start_{0};
