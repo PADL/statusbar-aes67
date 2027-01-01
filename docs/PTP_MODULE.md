@@ -79,6 +79,10 @@ void run(Clock& clock, Network& network)
   nonzero transportSpecific are ignored. There is no peer delay mechanism, management,
   unicast negotiation or boundary clock.
 - On Linux, `ptp4l` with a hardware clock is better; `avb`'s `ptpclient` reads that.
+- The path delay of `AveragingEstimator` is an average of the median of the last nine measured, so that
+  an answer which a queue held up does not move it. That of `EarliestEstimator` is the least of sixteen.
+- The caller sends, so it sets the packets' DSCP and a TTL of 1. AES67-2018 has PTP as EF (46). It also
+  corrects its timestamps for any fixed delay between them and the wire.
 - Nothing allocates, and all arithmetic is of integers, so that it suits processors without
   an FPU. It is not thread-safe.
 - A master is followed from its second Announce within four of its intervals

@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdint>
 #include <print>
+#include <utility>
 #include <vector>
 
 using namespace padl::ptp;
@@ -555,6 +556,48 @@ TEST(ptp_clock, a_master_that_begins_another_timescale_and_goes_leaves_the_last_
     EXPECT_TRUE(node.clock.state() == PortState::master);
     EXPECT_TRUE(std::abs(static_cast<double>(net.time_of(node)) - net.now_ns()) < 1e6);
     EXPECT_TRUE(flags_announced_by(net, node) == 0);
+}
+
+TEST(ptp_clock, it_locks_in_few_syncs_when_they_are_far_apart)
+{
+    constexpr std::array<std::pair<int64_t, int>, 4> CASES{
+        {{NS_PER_SECOND / 8, 8}, {NS_PER_SECOND / 4, 5}, {NS_PER_SECOND, 4}, {2 * NS_PER_SECOND, 4}}};
+    for (auto const& [interval, most] : CASES) {
+        AveragingEstimator estimator{TimeMap{}};
+        int count = 0;
+        for (int64_t now = NS_PER_SECOND; !estimator.is_locked() && (count < 20); now += interval, ++count) {
+            (void)estimator.on_sync(EPOCH + now + (now / 20'000), now);  // 50 ppm fast
+        }
+        EXPECT_TRUE((count > 3) && (count <= most));
+    }
+}
+
+TEST(ptp_clock, an_answer_that_a_queue_held_up_does_not_spoil_the_path_delay)
+{
+    constexpr int64_t DELAY = 20'000;
+    constexpr int64_t HELD = 200'000;
+    for (int const every : {1000, 20, 5}) {  // of the requests, of which the first is held up
+        AveragingEstimator estimator{TimeMap{}};
+        int64_t now = NS_PER_SECOND;
+        for (int i = 0; i < 100; ++i, now += NS_PER_SECOND) {
+            (void)estimator.on_sync(EPOCH + now - DELAY, now);
+            estimator.on_delay(EPOCH + now + DELAY + (((i % every) == 1) ? HELD : 0), now);
+            EXPECT_TRUE((i < 5) || (std::abs(estimator.path_delay() - DELAY) < 1000));
+        }
+    }
+}
+
+TEST(ptp_clock, a_path_that_becomes_longer_or_shorter_is_followed)
+{
+    AveragingEstimator estimator{TimeMap{}};
+    int64_t now = NS_PER_SECOND;
+    for (int64_t const delay : {20'000, 60'000, 10'000}) {
+        for (int i = 0; i < 300; ++i, now += NS_PER_SECOND) {
+            (void)estimator.on_sync(EPOCH + now - delay, now);
+            estimator.on_delay(EPOCH + now + delay, now);
+        }
+        EXPECT_TRUE(std::abs(estimator.path_delay() - delay) < 200);
+    }
 }
 
 TEST(ptp_clock, every_master_has_to_be_stable_by_itself)

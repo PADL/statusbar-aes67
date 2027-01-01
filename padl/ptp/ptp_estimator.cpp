@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <span>
 #include <utility>
 
 namespace padl::ptp {
@@ -35,17 +36,20 @@ constexpr int RATE_WEIGHT = 32;
 constexpr int DELAY_WEIGHT = 32;
 constexpr int32_t STABLE_RATE = int32_t{1} << (TimeMap::RATE_BITS - 10);  // between Syncs, 977 ppm
 constexpr int STABLE_COUNT = 6;                                           // Syncs to gain lock, or to lose it
+constexpr int MIN_STABLE_COUNT = 2;                                       // are enough to gain it,
+constexpr int64_t STABLE_TIME = SECOND * 7 / 10;                          // if they are over this long
 
 }  // namespace
 
 void AveragingEstimator::change_master() noexcept
 {
     has_previous_ = false;
-    has_delay_ = false;  // the last one's is the best guess until this one's is measured
+    delay_count_ = 0;  // the last one's is the best guess until this one's is measured
     if (!is_locked_) {
         map_.rate = locked_rate_;
         has_rate_ = false;
         stable_count_ = 0;
+        stable_time_ = 0;
         unstable_count_ = 0;
     }
     measured_delay_.reset();
@@ -58,6 +62,7 @@ void AveragingEstimator::lose_lock() noexcept
     has_previous_ = false;
     has_rate_ = false;
     stable_count_ = 0;
+    stable_time_ = 0;
     unstable_count_ = 0;
     step_count_ = 0;
 }
@@ -112,13 +117,13 @@ void AveragingEstimator::compare(int64_t const elapsed, int64_t const gained) no
 {
     int64_t const limit = elapsed >> 9;  // TimeMap::MAX_RATE; beyond it, something was lost or delayed
     if (magnitude(gained) > limit) {
-        count_stable(false);
+        count_unstable();
         return;
     }
-    average_rate(static_cast<int32_t>((gained * (int64_t{1} << TimeMap::RATE_BITS)) / elapsed));
+    average_rate(static_cast<int32_t>((gained * (int64_t{1} << TimeMap::RATE_BITS)) / elapsed), elapsed);
 }
 
-void AveragingEstimator::average_rate(int32_t const rate) noexcept
+void AveragingEstimator::average_rate(int32_t const rate, int64_t const elapsed) noexcept
 {
     if (!has_rate_) {
         map_.rate = rate;
@@ -126,19 +131,28 @@ void AveragingEstimator::average_rate(int32_t const rate) noexcept
         return;
     }
     int64_t const difference = int64_t{rate} - map_.rate;
-    bool const is_stable = magnitude(difference) < STABLE_RATE;
-    if (is_stable) {
-        map_.rate += static_cast<int32_t>(difference / RATE_WEIGHT);
+    if (magnitude(difference) >= STABLE_RATE) {
+        count_unstable();  // and leaves it out, so that if this loses lock the rate is still a good one
+        return;
     }
-    count_stable(is_stable);  // after which, if that loses lock, the rate is still a good one
+    map_.rate += static_cast<int32_t>(difference / RATE_WEIGHT);
+    count_stable(elapsed);
 }
 
-void AveragingEstimator::count_stable(bool const is_stable) noexcept
+void AveragingEstimator::count_stable(int64_t const elapsed) noexcept
 {
-    stable_count_ = is_stable ? std::min(stable_count_ + 1, STABLE_COUNT) : 0;
-    unstable_count_ = is_stable ? 0 : (unstable_count_ + 1);
-    is_locked_ = is_locked_ || (stable_count_ == STABLE_COUNT);
-    if (unstable_count_ == STABLE_COUNT) {
+    unstable_count_ = 0;
+    stable_count_ = std::min(stable_count_ + 1, STABLE_COUNT);
+    stable_time_ = std::min(stable_time_ + elapsed, STABLE_TIME);
+    bool const is_long = (stable_count_ >= MIN_STABLE_COUNT) && (stable_time_ == STABLE_TIME);
+    is_locked_ = is_locked_ || is_long || (stable_count_ == STABLE_COUNT);
+}
+
+void AveragingEstimator::count_unstable() noexcept
+{
+    stable_count_ = 0;
+    stable_time_ = 0;
+    if (++unstable_count_ == STABLE_COUNT) {
         lose_lock();
     }
 }
@@ -165,8 +179,21 @@ void AveragingEstimator::update_delay() noexcept
     if (!delay) {
         return;
     }
-    delay_ = has_delay_ ? (delay_ + ((*delay - delay_) / DELAY_WEIGHT)) : *delay;
-    has_delay_ = true;
+    int64_t const median = median_delay(*delay);
+    bool const is_first = delay_count_ <= delays_.size();
+    delay_ = is_first ? median : (delay_ + ((median - delay_) / DELAY_WEIGHT));
+}
+
+/// The median of the last few, this one included. One that a queue held up does not move it far; of an
+/// even number it is the lesser of the middle two, as a queue only makes them longer.
+auto AveragingEstimator::median_delay(int64_t const measured) noexcept -> int64_t
+{
+    delays_[delay_count_ % delays_.size()] = static_cast<int32_t>(measured);  // at most MAX_DELAY
+    ++delay_count_;
+    auto last = delays_;
+    std::span const known = std::span{last}.first(std::min(delay_count_, last.size()));
+    std::ranges::sort(known);
+    return known[(known.size() - 1) / 2];
 }
 
 //

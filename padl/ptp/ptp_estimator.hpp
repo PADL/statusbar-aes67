@@ -34,7 +34,7 @@ concept TimeEstimator = std::constructible_from<E, TimeMap> && requires(E estima
 };
 
 /// For timestamps made by hardware, or close to it. Follows every Sync and averages the rate, so it
-/// locks within a second and is exact to about the jitter of the timestamps.
+/// locks within a second, or a few Syncs if they are seldom, and is exact to about the jitter of the timestamps.
 class AveragingEstimator
 {
   public:
@@ -63,22 +63,26 @@ class AveragingEstimator
     void compare(int64_t elapsed, int64_t gained) noexcept;
     void update_delay() noexcept;
     void move_map(int64_t origin, int64_t arrival) noexcept;
-    void average_rate(int32_t rate) noexcept;
-    void count_stable(bool is_stable) noexcept;
+    void average_rate(int32_t rate, int64_t elapsed) noexcept;
+    void count_stable(int64_t elapsed) noexcept;
+    void count_unstable() noexcept;
+    [[nodiscard]] auto median_delay(int64_t measured) noexcept -> int64_t;
 
     TimeMap map_;
     int32_t locked_rate_{0};  ///< the last that was good, to go on at if the next never is
     int64_t last_error_{0};
     bool has_previous_{false};
     bool has_rate_{false};
-    bool has_delay_{false};
     bool is_locked_{false};
     int stable_count_{0};
+    int64_t stable_time_{0};  ///< that those were over
     int unstable_count_{0};
     int step_count_{0};
     int64_t previous_origin_{0};
     int64_t previous_arrival_{0};
     int64_t delay_{0};
+    size_t delay_count_{0};                  ///< measured from this master
+    std::array<int32_t, 9> delays_{};        ///< the last of them
     std::optional<int64_t> measured_delay_;  ///< to use with the next Sync
     int64_t map_delay_{0};                   ///< what the map includes of the delay
 };
