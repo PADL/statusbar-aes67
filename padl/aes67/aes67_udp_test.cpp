@@ -472,7 +472,7 @@ TEST(aes67_udp, multicast_receive_sockets_receive_only_their_own_joins)
     EXPECT_EQ(multicast_all(unicast->get()), 1);  // the kernel's default: nothing joined to filter by
     auto const group = open_receive_socket(*lo, {.address = own_group(), .port = port}, true);
     auto transport = UdpTransport::open("lo");
-    auto rtcp = (*transport)->open_rtcp({.destination = {.address = own_group(), .port = static_cast<uint16_t>(port + 1)}});
+    auto rtcp = (*transport)->open_rtcp({.destination = rtcp_endpoint_for({.address = own_group(), .port = port})});
     if ((!group) || (!rtcp)) {
         std::println("  skipped: cannot join a group on lo");
         return;
@@ -664,8 +664,7 @@ TEST(aes67_udp, a_unicast_send_socket_is_pinned_to_its_interface_at_priority_zer
     EXPECT_EQ(::getsockname(group->get(), reinterpret_cast<sockaddr*>(&bound), &bound_length), 0);
     EXPECT_EQ(net::ipv4_endpoint(bound).port, port);  // a group's from its own port
     // a unicast stream's RTCP socket leaves as its stream's: by the interface, with its TTL, at priority 0
-    auto rtcp =
-        open_rtcp_socket(*info, {.destination = {.address = own_loopback(), .port = static_cast<uint16_t>(port + 1)}, .ttl = 9});
+    auto rtcp = open_rtcp_socket(*info, {.destination = rtcp_endpoint_for({.address = own_loopback(), .port = port}), .ttl = 9});
     EXPECT_TRUE(rtcp.has_value());
     if (!rtcp) {
         return;
@@ -737,7 +736,7 @@ TEST(aes67_udp, a_group_sender_does_not_loop_its_sends_back)
     EXPECT_EQ(multicast_loop_for(looped->get()), 1);
     EXPECT_EQ(sender_multicast_loop({}), 0);
     EXPECT_EQ(sender_multicast_loop({.multicast_loop = true}), 1);
-    auto rtcp = open_rtcp_socket(*info, {.destination = {.address = group.address, .port = static_cast<uint16_t>(group.port + 1)}});
+    auto rtcp = open_rtcp_socket(*info, {.destination = rtcp_endpoint_for(group)});
     if (!rtcp) {
         std::println("  skipped the RTCP port: cannot join a group on lo");
         return;
@@ -824,7 +823,7 @@ TEST(aes67_udp, a_group_s_sockets_send_from_the_interface_address)
     auto rtp = open_send_socket(*info, {.destination = {.address = own_group(), .port = port}});
     EXPECT_TRUE(rtp.has_value());
     EXPECT_TRUE(rtp && (multicast_source_for(rtp->get()) == info->address));
-    auto rtcp = open_rtcp_socket(*info, {.destination = {.address = own_group(), .port = static_cast<uint16_t>(port + 1)}});
+    auto rtcp = open_rtcp_socket(*info, {.destination = rtcp_endpoint_for({.address = own_group(), .port = port})});
     if (!rtcp) {
         std::println("  skipped the RTCP port: cannot join a group on lo");
         return;
