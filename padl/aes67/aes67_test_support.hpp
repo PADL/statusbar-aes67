@@ -12,6 +12,7 @@
 #include "padl/aes67/aes67_plan.hpp"
 #include "padl/aes67/aes67_receiver.hpp"
 #include "padl/aes67/aes67_sender.hpp"
+#include "padl/aes67/aes67_test_ports.hpp"
 #include "padl/aes67/aes67_transport.hpp"
 #include "padl/mediaclock/mediaclock_ptp_clock.hpp"
 #include "padl/rtp/rtp_header.hpp"

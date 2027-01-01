@@ -4,6 +4,7 @@
 #include "padl/aes67/aes67_rtcp.hpp"
 
 #include "padl/aes67/aes67_error.hpp"
+#include "padl/aes67/aes67_test_ports.hpp"
 #include "padl/aes67/aes67_udp_transport.hpp"
 #include "padl/mediaclock/mediaclock_ptp_clock.hpp"
 #include "padl/mediaclock/mediaclock_timebase.hpp"
@@ -1343,7 +1344,7 @@ TEST(aes67_rtcp, sr_rr_and_bye_round_trip_over_udp_loopback)
 {
     auto transport = UdpTransport::open("lo");
     EXPECT_TRUE(transport.has_value());
-    Endpoint const group{.address = own_group(), .port = 45300};
+    Endpoint const group{.address = own_group(), .port = free_port_pair()};
     Sender sender{STEREO_L24, {}, **transport, "Loop"};
     sender.set_send_offset(0);
     EXPECT_TRUE(sender.configure(Destination{.address = group.address, .port = group.port, .ttl = 1}).has_value());
