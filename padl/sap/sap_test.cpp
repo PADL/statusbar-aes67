@@ -50,21 +50,34 @@ auto session(std::string const& name) -> padl::sdp::Session
     return s;
 }
 
-/// A socket bound to 127.0.0.1:port, and what arrives on it.
+/// The port a socket is bound to; 0 for none.
+auto bound_port(int const fd) -> uint16_t
+{
+    sockaddr_in address{};
+    socklen_t length = sizeof(address);
+    if ((fd < 0) || (::getsockname(fd, net::sockaddr_cast(address), &length) != 0)) {
+        return 0;
+    }
+    return ntohs(address.sin_port);
+}
+
+/// A socket bound to 127.0.0.1 on a port the kernel picks, and what arrives on it.
 class Listener
 {
   public:
-    explicit Listener(uint16_t const port)
+    Listener()
     {
         fd_ = net::FileDescriptor{::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)};
         sockaddr_in address{};
         address.sin_family = AF_INET;
-        address.sin_port = htons(port);
         address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         if (fd_.get() >= 0) {
             (void)::bind(fd_.get(), net::sockaddr_cast(address), sizeof(address));
         }
     }
+
+    /// The port it is bound to.
+    [[nodiscard]] auto port() const -> uint16_t { return bound_port(fd_.get()); }
 
     auto next() -> std::optional<std::vector<uint8_t>>
     {
@@ -194,8 +207,8 @@ TEST(sap, the_origin_line_is_the_first_o_line_with_its_line_ending)
 
 TEST(sap, an_announcement_longer_than_max_sap_packet_is_refused)
 {
-    Listener listener{49878};
-    auto announcer = SapAnnouncer::open(0, IPv4Address{127, 0, 0, 1}, IPv4Address{127, 0, 0, 1}, 49878);
+    Listener listener;
+    auto announcer = SapAnnouncer::open(0, IPv4Address{127, 0, 0, 1}, IPv4Address{127, 0, 0, 1}, listener.port());
     EXPECT_TRUE(announcer.has_value());
     if (!announcer) {
         return;
@@ -230,8 +243,8 @@ TEST(sap, only_the_version_and_message_type_are_written_as_given)
 
 TEST(sap, announces_on_schedule_and_deletes_on_withdraw)
 {
-    Listener listener{49875};
-    auto announcer = SapAnnouncer::open(0, IPv4Address{127, 0, 0, 1}, IPv4Address{127, 0, 0, 1}, 49875);
+    Listener listener;
+    auto announcer = SapAnnouncer::open(0, IPv4Address{127, 0, 0, 1}, IPv4Address{127, 0, 0, 1}, listener.port());
     EXPECT_TRUE(announcer.has_value());
     auto& sap = **announcer;
     EXPECT_EQ(sap.fd(), -1);
@@ -289,8 +302,8 @@ TEST(sap, announces_on_schedule_and_deletes_on_withdraw)
 // session without a group with the announcer's.
 TEST(sap, each_session_is_announced_with_its_own_ttl)
 {
-    Listener listener{49874};
-    auto announcer = SapAnnouncer::open(0, IPv4Address{127, 0, 0, 1}, IPv4Address{127, 0, 0, 1}, 49874, 64);
+    Listener listener;
+    auto announcer = SapAnnouncer::open(0, IPv4Address{127, 0, 0, 1}, IPv4Address{127, 0, 0, 1}, listener.port(), 64);
     EXPECT_TRUE(announcer.has_value());
     auto& sap = **announcer;
     auto local = session("local");
@@ -317,8 +330,8 @@ TEST(sap, withdraw_all_sends_every_deletion_at_once)
 {
     // As a daemon shutting down: every announced session's deletion goes out
     // before withdraw_all() returns, with no tick after it.
-    Listener listener{49876};
-    auto announcer = SapAnnouncer::open(0, IPv4Address{127, 0, 0, 1}, IPv4Address{127, 0, 0, 1}, 49876);
+    Listener listener;
+    auto announcer = SapAnnouncer::open(0, IPv4Address{127, 0, 0, 1}, IPv4Address{127, 0, 0, 1}, listener.port());
     EXPECT_TRUE(announcer.has_value());
     auto& sap = **announcer;
     EXPECT_TRUE(sap.announce("aes67-out-0", session("A")).has_value());
@@ -357,15 +370,6 @@ auto dante_session(std::string const& name, uint64_t const version, std::string 
     s.session_version = version;
     s.origin_address = origin;
     return s;
-}
-
-/// The port a socket is bound to.
-auto bound_port(int const fd) -> uint16_t
-{
-    sockaddr_in address{};
-    socklen_t length = sizeof(address);
-    (void)::getsockname(fd, reinterpret_cast<sockaddr*>(&address), &length);
-    return ntohs(address.sin_port);
 }
 
 /// `packet` fed to `directory` as its origin field's host sends it.
@@ -772,8 +776,8 @@ TEST(sap_receiver, a_forged_long_or_malformed_datagram_is_dropped_and_counted)
 TEST(sap, an_announcer_sends_from_its_origin)
 {
     // Bound to its origin, 127.0.0.2: a host with several addresses sends from the one its packets name.
-    Listener listener{49877};
-    auto announcer = SapAnnouncer::open(0, IPv4Address{127, 0, 0, 2}, IPv4Address{127, 0, 0, 1}, 49877);
+    Listener listener;
+    auto announcer = SapAnnouncer::open(0, IPv4Address{127, 0, 0, 2}, IPv4Address{127, 0, 0, 1}, listener.port());
     EXPECT_TRUE(announcer.has_value());
     if (!announcer) {
         return;
