@@ -115,10 +115,4 @@ auto make_header(MessageType const type, uint8_t const domain, PortIdentity cons
     };
 }
 
-auto make_clock_identity(std::array<uint8_t, 6> const& mac_address) noexcept -> ClockIdentity
-{
-    auto const& mac = mac_address;
-    return {mac[0], mac[1], mac[2], 0xff, 0xfe, mac[3], mac[4], mac[5]};
-}
-
 }  // namespace padl::ptp

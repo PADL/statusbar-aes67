@@ -12,6 +12,7 @@ statusbar_add_module(
   DEPS
   statusbar::buffer
   statusbar::ieee
+  statusbar::tsn
   TESTS
   ptp_best_master_test.cpp
   ptp_clock_test.cpp

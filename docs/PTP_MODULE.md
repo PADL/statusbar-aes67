@@ -70,7 +70,7 @@ void run(Clock& clock, Network& network)
 
 ## Dependencies
 
-- **Statusbar modules:** `buffer`, `ieee`.
+- **Statusbar modules:** `buffer`, `ieee`, `tsn`.
 - **System / external:** none.
 
 ## Notes & caveats

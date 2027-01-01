@@ -26,7 +26,7 @@ inline constexpr double NEVER = std::numeric_limits<double>::infinity();
 
 [[nodiscard]] inline auto identity(uint8_t const id) -> ClockIdentity
 {
-    return make_clock_identity({2, 0, 0, 0, 0, id});
+    return ClockIdentity::from_eui48({2, 0, 0, 0, 0, id});
 }
 
 template <typename Message>

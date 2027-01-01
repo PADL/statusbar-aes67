@@ -325,7 +325,7 @@ TEST(ptp_clock, of_two_ways_to_one_grandmaster_the_shorter_is_followed)
     Source near{.id = 30, .priority = 100, .steps_removed = 1};
     auto const announce_near = [&near] {
         auto packet = near.announce();
-        std::ranges::copy(identity(20), packet.begin() + offsetof(AnnounceMessage, grandmaster));
+        std::ranges::copy(identity(20).span(), packet.begin() + offsetof(AnnounceMessage, grandmaster));
         return packet;
     };
     for (int i = 0; i < 3; ++i) {

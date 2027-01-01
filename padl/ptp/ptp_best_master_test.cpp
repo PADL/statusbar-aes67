@@ -32,19 +32,19 @@ TEST(ptp_best_master, ranks_compare_in_the_order_of_the_data_set_comparison)
         .clock_accuracy = 9,
         .clock_variance = 9,
         .priority2 = 9,
-        .grandmaster = {9},
+        .grandmaster = ClockIdentity{uint64_t{9}},
         .steps_removed = 9};
     MasterRank worse_later = base;
     worse_later.clock_class = 200;
     worse_later.priority1 = 8;
     EXPECT_TRUE(worse_later < base);
     worse_later = base;
-    worse_later.grandmaster = {8};
+    worse_later.grandmaster = ClockIdentity{uint64_t{8}};
     worse_later.steps_removed = 200;
     EXPECT_TRUE(worse_later < base);
     worse_later = base;
     worse_later.steps_removed = 8;
-    worse_later.sender = {200};
+    worse_later.sender = ClockIdentity{uint64_t{200}};
     EXPECT_TRUE(worse_later < base);
 }
 

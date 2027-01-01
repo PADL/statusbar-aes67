@@ -8,6 +8,7 @@
 
 #include "statusbar/buffer/buffer.hpp"
 #include "statusbar/ieee/ieee.hpp"
+#include "statusbar/tsn/tsn_clock_identity.hpp"
 
 #include <array>
 #include <cstddef>
@@ -24,7 +25,8 @@ inline constexpr std::array<uint8_t, 4> PRIMARY_GROUP{224, 0, 1, 129};  ///< IEE
 inline constexpr int64_t NS_PER_SECOND = 1'000'000'000;
 inline constexpr uint8_t VERSION = 2;
 
-using ClockIdentity = std::array<uint8_t, 8>;
+/// clockIdentity - IEEE 1588-2008 Clause 7.5.2.2. from_eui48() makes one of a MAC address.
+using ClockIdentity = statusbar::tsn::ClockIdentity;
 
 /// messageType - IEEE 1588-2008 Table 19. Those below 8 are event messages, whose times matter.
 enum class MessageType : uint8_t
@@ -162,9 +164,6 @@ inline constexpr size_t MAX_SENT_MESSAGE = AnnounceMessage::LENGTH;  ///< the lo
 /// A header to send: its type, length, flags, domain, source and sequence, and the rest as Table 23 has it.
 [[nodiscard]] auto make_header(MessageType type, uint8_t domain, PortIdentity const& source, uint16_t sequence) noexcept
     -> MessageHeader;
-
-/// The EUI-64 clock identity of a MAC address - IEEE 1588-2008 Clause 7.5.2.2.2
-[[nodiscard]] auto make_clock_identity(std::array<uint8_t, 6> const& mac_address) noexcept -> ClockIdentity;
 
 }  // namespace padl::ptp
 

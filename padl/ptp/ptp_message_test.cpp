@@ -85,7 +85,7 @@ TEST(ptp_message, timestamps_convert_both_ways_within_range)
 
 TEST(ptp_message, a_header_has_the_length_and_control_field_of_its_type)
 {
-    auto const header = make_header(MessageType::delay_resp, 3, PortIdentity{.clock = {1}, .port = 1}, 9);
+    auto const header = make_header(MessageType::delay_resp, 3, PortIdentity{.clock = ClockIdentity{uint64_t{1}}, .port = 1}, 9);
     EXPECT_EQ(header.message_length.get(), 54);
     EXPECT_EQ(header.control.get(), 3);
     EXPECT_EQ(make_header(MessageType::announce, 0, {}, 0).message_length.get(), 64);

@@ -55,7 +55,7 @@ OrdinaryClock<Estimator>::OrdinaryClock(ClockConfig const& config, int64_t const
     , estimator_{TimeMap{.local = now, .ptp = config.start_time}}
 {
     is_ptp_timescale_ = config.is_ptp_timescale;
-    for (uint8_t const octet : config.identity) {
+    for (uint8_t const octet : config.identity.span()) {
         random_ = (random_ * 31) + octet;
     }
     follow_self(PortState::listening, now);
