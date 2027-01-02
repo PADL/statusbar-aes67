@@ -209,13 +209,13 @@ TEST(aes67_xdp, launch_times_are_now_until_the_lead_is_in_force_then_departure_p
     now = T - 3'000'000'000ULL;                  // the PHC steps back
     EXPECT_EQ(clock.next(T - 3'000'000'000ULL, now), T - 3'000'000'000ULL + 125'000);
     EXPECT_EQ(clock.order().clamped(), uint64_t{1});
-    EXPECT_EQ(clock.order().max_clamp_ns(), uint64_t{200'000});
+    EXPECT_EQ(clock.order().max_clamp(), statusbar::realtime::Nanoseconds{200'000});
     EXPECT_EQ(clock.order().steps(), uint64_t{1});
     now = T + 1'100'000;
     clock.set_lead_ns(0);
     EXPECT_EQ(clock.next(T + 1'000'000, now), T + 1'000'000);  // a lead of 0 is past: late, sent at once
     EXPECT_EQ(clock.order().launched_late(), uint64_t{1});
-    EXPECT_EQ(clock.order().max_late_ns(), uint64_t{100'000});
+    EXPECT_EQ(clock.order().max_late(), statusbar::realtime::Nanoseconds{100'000});
     clock.set_lead_ns(125'000);
     EXPECT_EQ(clock.next(T + 2'000'000, now), T + 2'125'000);
     EXPECT_EQ(clock.next(T + 1'700'000, 0), T + 2'125'000);  // no PHC reading: held at the last time, in order
@@ -242,7 +242,7 @@ TEST(aes67_xdp, a_frame_kicked_after_its_launch_time_counts_late)
     EXPECT_TRUE(launch.flush(socket, phc.clock()).has_value());
     EXPECT_TRUE(socket.times == (std::vector<int64_t>{TICK + 25'000, TICK + 66'667}));
     EXPECT_EQ(launch.kick_check().kicked_late(), uint64_t{1});
-    EXPECT_EQ(launch.kick_check().max_kicked_late_ns(), uint64_t{35'000});
+    EXPECT_EQ(launch.kick_check().max_kicked_late(), statusbar::realtime::Nanoseconds{35'000});
     EXPECT_EQ(phc.reads, 1);
     EXPECT_TRUE(launch.flush(socket, phc.clock()).has_value());  // nothing held: no read
     EXPECT_EQ(phc.reads, 1);
@@ -281,7 +281,7 @@ TEST(aes67_xdp, an_untimed_commit_refused_after_a_timed_one_withdraws_only_itsel
     EXPECT_EQ(socket.times.back(), int64_t{TICK + 50'000});  // held at the committed timed frame
     EXPECT_TRUE(launch.flush(socket, phc.clock()).has_value());
     EXPECT_EQ(launch.kick_check().kicked_late(), uint64_t{2});
-    EXPECT_EQ(launch.kick_check().max_kicked_late_ns(), uint64_t{10'000});
+    EXPECT_EQ(launch.kick_check().max_kicked_late(), statusbar::realtime::Nanoseconds{10'000});
 }
 
 // A kick refused with a transient errno (EAGAIN: the frames stay pending) or for good is not a kick: no clock
@@ -304,7 +304,7 @@ TEST(aes67_xdp, a_refused_kick_s_frames_are_counted_at_the_next_kick)
     EXPECT_TRUE(launch.flush(socket, phc.clock()).has_value());
     EXPECT_EQ(phc.reads, 1);
     EXPECT_EQ(launch.kick_check().kicked_late(), uint64_t{1});
-    EXPECT_EQ(launch.kick_check().max_kicked_late_ns(), uint64_t{105'000});
+    EXPECT_EQ(launch.kick_check().max_kicked_late(), statusbar::realtime::Nanoseconds{105'000});
 }
 
 // A busy-polled zero-copy queue is not kicked (its NAPI thread sends): the kick check does not apply, the frames
@@ -334,7 +334,7 @@ TEST(aes67_xdp, with_send_untimed_a_frame_without_a_lead_carries_no_launch_time)
 {
     KickRecorder socket;
     XdpTransport::LaunchClock launch;
-    launch.set_window({.send_untimed = true});
+    EXPECT_TRUE(launch.set_window({.send_untimed = true}));
     EXPECT_TRUE(launch.commit(socket, 1, 60, TICK, TICK));  // no lead yet
     launch.set_lead_ns(125'000);
     EXPECT_TRUE(launch.commit(socket, 2, 60, TICK, TICK));
@@ -347,7 +347,7 @@ TEST(aes67_xdp, with_send_untimed_a_frame_without_a_lead_carries_no_launch_time)
     EXPECT_TRUE(socket.times == (std::vector<int64_t>{0, TICK + 125'000, 0, 0, 0, 0}));
     EXPECT_TRUE(socket.committed == (std::vector<uint64_t>{1, 2, 3, 4, 5, 6}));
     EXPECT_EQ(launch.order().launched_late(), uint64_t{1});
-    EXPECT_EQ(launch.order().max_late_ns(), uint64_t{100'000});
+    EXPECT_EQ(launch.order().max_late(), statusbar::realtime::Nanoseconds{100'000});
     EXPECT_EQ(launch.out_of_window(), uint64_t{0});
 }
 
@@ -360,7 +360,7 @@ TEST(aes67_xdp, a_launch_time_past_the_horizon_goes_untimed_or_is_dropped)
     for (bool const send_untimed : {true, false}) {
         KickRecorder socket;
         XdpTransport::LaunchClock launch;
-        launch.set_window({.horizon_ns = HORIZON, .send_untimed = send_untimed});
+        EXPECT_TRUE(launch.set_window({.horizon = statusbar::realtime::Nanoseconds{HORIZON}, .send_untimed = send_untimed}));
         launch.set_lead_ns(125'000);
         EXPECT_TRUE(launch.commit(socket, 1, 60, TICK, TICK));
         uint64_t const back = TICK - 500'000'000;  // the PHC steps back half a second
@@ -386,9 +386,10 @@ TEST(aes67_xdp, a_frame_with_no_reading_goes_the_untimed_lead_past_the_nic_s_phc
     KickRecorder socket;
     XdpTransport::LaunchClock launch;
     EXPECT_FALSE(launch.reads_nic_phc());  // the default window: the PHC would not be used, so it is not read
-    launch.set_window({.send_untimed = true, .untimed_lead_ns = LEAD, .restart_unclocked = true});
+    EXPECT_TRUE(launch.set_window(
+        {.send_untimed = true, .untimed_lead = statusbar::realtime::Nanoseconds{LEAD}, .restart_unclocked = true}));
     EXPECT_FALSE(launch.reads_nic_phc());  // ice: sent at once
-    launch.set_window({.untimed_lead_ns = LEAD, .restart_unclocked = true});
+    EXPECT_TRUE(launch.set_window({.untimed_lead = statusbar::realtime::Nanoseconds{LEAD}, .restart_unclocked = true}));
     EXPECT_TRUE(launch.reads_nic_phc());
     launch.set_lead_ns(LEAD);
     EXPECT_TRUE(launch.commit(socket, 1, 60, TICK, TICK));
@@ -408,13 +409,26 @@ TEST(aes67_xdp, a_launch_time_inside_the_horizon_or_with_none_is_kept)
 {
     KickRecorder socket;
     XdpTransport::LaunchClock launch;
-    launch.set_window({.horizon_ns = 1'000'000, .send_untimed = true});
+    EXPECT_TRUE(launch.set_window({.horizon = statusbar::realtime::Nanoseconds{1'000'000}, .send_untimed = true}));
     launch.set_lead_ns(500'000);
     EXPECT_TRUE(launch.commit(socket, 1, 60, TICK + 500'000, TICK));  // 1 ms ahead: on the horizon
-    launch.set_window({});
+    EXPECT_TRUE(launch.set_window({}));
     EXPECT_TRUE(launch.commit(socket, 2, 60, TICK + 900'000'000, TICK));
     EXPECT_TRUE(socket.times == (std::vector<int64_t>{TICK + 1'000'000, TICK + 900'500'000}));
     EXPECT_EQ(launch.out_of_window(), uint64_t{0});
+}
+
+// A window with a horizon of zero or a negative lead is refused, and the window in force kept.
+TEST(aes67_xdp, a_window_a_stamper_cannot_keep_is_refused)
+{
+    XdpTransport::LaunchClock launch;
+    EXPECT_TRUE(launch.set_window({.send_untimed = true}));
+    EXPECT_FALSE(launch.set_window({.horizon = statusbar::realtime::Nanoseconds{0}}));
+    EXPECT_FALSE(launch.set_window({.untimed_lead = statusbar::realtime::Nanoseconds{-1}}));
+    EXPECT_TRUE(launch.window() == statusbar::net::launch::Window{.send_untimed = true});
+    auto const refused =
+        XdpTransport::open("no-such-interface0", {.launch_window = {.horizon = statusbar::realtime::Nanoseconds{0}}});
+    EXPECT_TRUE((!refused) && (refused.error() == std::make_error_code(std::errc::invalid_argument)));  // before the lookup
 }
 
 // A kick refused with ENETDOWN (no carrier) puts the link down: every frame after it is dropped, its slot freed,
