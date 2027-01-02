@@ -126,8 +126,8 @@ class XdpTransport final : public Transport
     class LaunchClock
     {
       public:
-        /// The clock of launch times: the sending PHC, which keeps PTP time on its TAI timescale (IEEE 1588-2019
-        /// Clause 7.2.1).
+        /// The clock of launch times: the sending PHC. A tag for its PTP timescale, TAI by IEEE 1588-2019 Clause 7.2.1,
+        /// which a grandmaster on an arbitrary timescale may not keep.
         using Clock = statusbar::realtime::TaiClock;
 
         LaunchClock() noexcept { stamper_.set_late_at_kick(true); }
