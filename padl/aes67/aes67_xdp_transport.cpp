@@ -311,13 +311,16 @@ auto XdpTransport::steer_rss(std::string_view const interface, uint32_t const qu
 auto XdpTransport::open(std::string_view const interface, Options const& options)
     -> statusbar::StatusValue<std::unique_ptr<XdpTransport>>
 {
+    if (!options.launch_window.valid()) {
+        return statusbar::failure(std::errc::invalid_argument);
+    }
     auto info = find_interface(interface);
     if (!info) {
         return statusbar::failure(info.error());
     }
     std::unique_ptr<XdpTransport> transport{new XdpTransport{std::move(*info)}};
     transport->queue_ = options.queue;
-    transport->launch_clock_.set_window(options.launch_window);
+    (void)transport->launch_clock_.set_window(options.launch_window);  // valid(), checked above
     if (auto opened = transport->open_steered(options); !opened) {
         return statusbar::forward_failure(opened);
     }

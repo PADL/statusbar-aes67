@@ -9,7 +9,7 @@
 /// Multicast destinations only, at most MAX_GROUPS groups; ports and threads as aes67_transport.hpp.
 /// RTCP goes by kernel socket, except to a group whose frames the program redirects: begin_tick()
 /// copies those into the port's RtcpPipe. With launch time, every frame the socket sends is timed, but where the
-/// driver's net::LaunchWindow sends an untimed frame at once.
+/// driver's net::launch::Window sends an untimed frame at once.
 /// A receive port's kernel socket only holds its group's membership: nothing reads it.
 
 #include "padl/aes67/aes67_socket.hpp"
@@ -19,11 +19,13 @@
 #include "statusbar/itc/itc_seqlock_value.hpp"
 #include "statusbar/net/net_compiled_rule.hpp"
 #include "statusbar/net/net_launch_order.hpp"
+#include "statusbar/net/net_launch_stamper.hpp"
 #include "statusbar/net/net_linux_xdp.hpp"
 #include "statusbar/net/net_message_reactor.hpp"
 #include "statusbar/net/net_rss.hpp"
 #include "statusbar/net/net_tc_launch_time.hpp"
 #include "statusbar/net/net_tcam_classifier.hpp"
+#include "statusbar/realtime/realtime_clock.hpp"
 
 #include <algorithm>
 #include <array>
@@ -78,7 +80,8 @@ struct XdpTransportOptions
     uint32_t queue{0};
     /// The driver's launch-time window, with launch_time: what the caller knows of its driver (this package knows
     /// none). A frame past the horizon is sent untimed with send_untimed, else dropped (XdpTransport::LaunchClock).
-    statusbar::net::LaunchWindow launch_window{};
+    /// open() refuses one that is not valid() with invalid_argument, before it looks for the interface.
+    statusbar::net::launch::Window launch_window{};
 };
 
 class XdpTransport final : public Transport
@@ -116,20 +119,28 @@ class XdpTransport final : public Transport
 
     /// The launch time each frame on a socket with launch time carries (internal; public for tests):
     /// the PHC's now until a lead is in force, then departure plus lead, in commit order, with the frames
-    /// kicked after their time counted, kept inside the driver's net::LaunchWindow (net::LaunchStamper).
+    /// kicked after their time counted, kept inside the driver's net::launch::Window (net::launch::Stamper).
     /// While kicks are refused with ENETDOWN (no carrier) commit() refuses every frame, timed or not, until
     /// a kick goes through: no backlog builds up behind the link.
     /// next(), commit() and flush() on the real-time thread; set_window() before it ticks; the rest any thread.
     class LaunchClock
     {
       public:
+        /// The clock of launch times: the sending PHC, which keeps PTP time on its TAI timescale (IEEE 1588-2019
+        /// Clause 7.2.1).
+        using Clock = statusbar::realtime::TaiClock;
+
         LaunchClock() noexcept { stamper_.set_late_at_kick(true); }
-        /// The driver's window from the next frame. Control thread, before the real-time thread ticks.
-        void set_window(statusbar::net::LaunchWindow const& window) noexcept { stamper_.set_window(window); }
+        /// The driver's window from the next frame; false, the window in force kept, where @p window is not valid().
+        /// Control thread, before the real-time thread ticks.
+        [[nodiscard]] auto set_window(statusbar::net::launch::Window const& window) noexcept -> bool
+        {
+            return stamper_.set_window(window);
+        }
         /// The window in force.
-        [[nodiscard]] auto window() const noexcept -> statusbar::net::LaunchWindow const& { return stamper_.window(); }
+        [[nodiscard]] auto window() const noexcept -> statusbar::net::launch::Window const& { return stamper_.window(); }
         /// Whether its window stamps a frame with no reading past the NIC's PHC (commit()'s @p phc_ns,
-        /// net::LaunchWindow::stamps_past_phc()).
+        /// net::launch::Window::stamps_past_phc()).
         [[nodiscard]] auto reads_nic_phc() const noexcept -> bool { return stamper_.window().stamps_past_phc(); }
         /// Launch times in force from the next frame: each at its departure plus @p ns.
         void set_lead_ns(uint64_t const ns) noexcept { lead_ns_.store(static_cast<int64_t>(ns), std::memory_order_relaxed); }
@@ -146,13 +157,13 @@ class XdpTransport final : public Transport
         /// last time given. @p now_ns 0 (no reading): a timed frame held at the last time, an untimed one 0.
         [[nodiscard]] auto next(uint64_t const departure_ns, uint64_t const now_ns) noexcept -> uint64_t
         {
-            return stamper_.next(wanted_for(departure_ns), now_ns);
+            return launch_ns(stamper_.next({.wanted = instant(wanted_for(departure_ns)), .now = instant(now_ns)}));
         }
         /// The frame next() last timed never reached the ring: it holds back no later frame and is not
         /// checked at the kick. Real-time thread; safe to call twice.
         void withdraw() noexcept { stamper_.withdraw(); }
         /// Commit frame @p handle of @p length octets on @p context (net::XdpContext, or a test's stand-in),
-        /// timed (net::LaunchStamper::stamp()) when the socket carries launch times and withdrawn if the ring refuses it. False,
+        /// timed (net::launch::Stamper::stamp()) when the socket carries launch times and withdrawn if the ring refuses it. False,
         /// the frame freed, while the link is down or when the window refuses its time. @p phc_ns, the NIC's PHC read where
         /// @p now_ns is 0 (0: none), stamps a frame with no reading the window's untimed lead past it.
         template <typename Context>
@@ -168,12 +179,14 @@ class XdpTransport final : public Transport
                 return refuse(context, handle, withheld_);
             }
             bool const timed = context.tx_launch_time();
-            auto const stamped = timed ? stamper_.stamp(wanted_for(departure_ns), now_ns, phc_ns) : statusbar::net::LaunchStamp{};
+            auto const stamped = timed
+                ? stamper_.stamp({.wanted = instant(wanted_for(departure_ns)), .now = instant(now_ns), .phc = instant(phc_ns)})
+                : statusbar::net::launch::Stamp<Clock>{};
             if (stamped.outside && (!stamper_.window().send_untimed)) {
                 return refuse(context, handle, refused_);
             }
             if (timed) {
-                (void)context.tx_set_launch_time(handle, static_cast<int64_t>(stamped.time_ns));  // 0: untimed
+                (void)context.tx_set_launch_time(handle, static_cast<int64_t>(launch_ns(stamped.time)));  // 0: untimed
             }
             bool const committed = context.tx_commit(handle, length).has_value();  // a full ring frees the frame
             if ((!committed) && stamped.ordered) {
@@ -186,8 +199,8 @@ class XdpTransport final : public Transport
         /// frames wait for the next; a busy-polled zero-copy queue's are forgotten (the order's check at the
         /// commit is all there is: its NAPI thread sends them, no kick). A kick refused with ENETDOWN puts the
         /// link down for commit(), one that goes through up again. The kick's result.
-        template <typename Context, typename Clock>
-        [[nodiscard]] auto flush(Context& context, Clock const& clock) -> statusbar::Status
+        template <typename Context, typename PhcClock>
+        [[nodiscard]] auto flush(Context& context, PhcClock const& clock) -> statusbar::Status
         {
             uint64_t const kicks = context.stats().tx_kicks();
             uint64_t const transient = context.stats().tx_flush_transient;
@@ -195,20 +208,24 @@ class XdpTransport final : public Transport
             bool const kicked = context.stats().tx_kicks() != kicks;
             follow_link(kicked, (context.stats().tx_flush_transient != transient) && (context.stats().tx_flush_errno == ENETDOWN));
             if (context.tx_launch_time()) {
-                stamper_.kicked(kick_for(context, kicked), clock);
+                auto const kick = kick_for(context, kicked);
+                stamper_.kicked(kick, stamper_.wants_kick_time(kick) ? instant(statusbar::net::phc_now_ns(clock)) : std::nullopt);
             }
             return flushed;
         }
         /// The ordering's counters: frames held, late at their commit, the largest of each, clock steps.
-        [[nodiscard]] auto order() const noexcept -> statusbar::net::LaunchOrder const& { return stamper_.order(); }
+        [[nodiscard]] auto order() const noexcept -> statusbar::net::launch::Order<Clock> const& { return stamper_.order(); }
         /// Frames on time at their commit and late at the kick, the largest lateness, the overflow.
-        [[nodiscard]] auto kick_check() const noexcept -> statusbar::net::LaunchKickCheck const& { return stamper_.kick_check(); }
+        [[nodiscard]] auto kick_check() const noexcept -> statusbar::net::launch::KickCheck<Clock> const&
+        {
+            return stamper_.kick_check();
+        }
         /// The stamper itself, for its counters (frames with no clock reading among them).
-        [[nodiscard]] auto stamper() const noexcept -> statusbar::net::LaunchStamper const& { return stamper_; }
-        /// Frames whose time lay past the window's horizon: sent untimed (net::LaunchWindow::send_untimed) or dropped.
+        [[nodiscard]] auto stamper() const noexcept -> statusbar::net::launch::Stamper<Clock> const& { return stamper_; }
+        /// Frames whose time lay past the window's horizon: sent untimed (net::launch::Window::send_untimed) or dropped.
         [[nodiscard]] auto out_of_window() const noexcept -> uint64_t { return stamper_.out_of_window(); }
         /// Frames the window refused, dropped: past its horizon without send_untimed (out_of_window()), or with no
-        /// clock reading and no NIC PHC under net::LaunchWindow::restart_unclocked (net::LaunchStamper::refused_unclocked()).
+        /// clock reading and no NIC PHC under net::launch::Window::restart_unclocked (net::launch::Stamper::refused_unclocked()).
         [[nodiscard]] auto refused() const noexcept -> uint64_t { return refused_.load(std::memory_order_relaxed); }
         /// Frames dropped while the link was down.
         [[nodiscard]] auto withheld() const noexcept -> uint64_t { return withheld_.load(std::memory_order_relaxed); }
@@ -233,12 +250,22 @@ class XdpTransport final : public Transport
         /// What flush()'s kick did on @p context, @p kicked when the kernel accepted it: on a busy-polled zero-copy
         /// queue its NAPI thread sends the frames, not the kick.
         template <typename Context>
-        [[nodiscard]] static auto kick_for(Context const& context, bool const kicked) noexcept -> statusbar::net::LaunchKick
+        [[nodiscard]] static auto kick_for(Context const& context, bool const kicked) noexcept -> statusbar::net::launch::Kick
         {
             if (context.zero_copy() && context.napi_busy_poll()) {
-                return statusbar::net::LaunchKick::busy_polled;
+                return statusbar::net::launch::Kick::busy_polled;
             }
-            return kicked ? statusbar::net::LaunchKick::accepted : statusbar::net::LaunchKick::refused;
+            return kicked ? statusbar::net::launch::Kick::accepted : statusbar::net::launch::Kick::refused;
+        }
+        /// @p ns as a time of the launch clock; 0 (no time, or a failed read) none.
+        [[nodiscard]] static constexpr auto instant(uint64_t const ns) noexcept -> std::optional<Clock::time_point>
+        {
+            return ns != 0 ? std::optional{Clock::from_ns(static_cast<int64_t>(ns))} : std::nullopt;
+        }
+        /// @p time as nanoseconds of the launch clock; none 0.
+        [[nodiscard]] static constexpr auto launch_ns(std::optional<Clock::time_point> const time) noexcept -> uint64_t
+        {
+            return time ? static_cast<uint64_t>(Clock::to_ns(*time)) : 0;
         }
         /// A kick that went through brings the link up; one refused with ENETDOWN (@p no_carrier) puts it down.
         void follow_link(bool const kicked, bool const no_carrier) noexcept
@@ -249,7 +276,7 @@ class XdpTransport final : public Transport
         }
 
         std::atomic<int64_t> lead_ns_{-1};
-        statusbar::net::LaunchStamper stamper_;
+        statusbar::net::launch::Stamper<Clock> stamper_;
         std::atomic<bool> link_down_{false};  ///< written by the real-time thread only
         std::atomic<uint64_t> refused_{0};
         std::atomic<uint64_t> withheld_{0};
@@ -486,7 +513,7 @@ class XdpTransport final : public Transport
     void set_phc_clock(statusbar::net::ClockFn phc) noexcept { phc_clock_ = std::move(phc); }
     /// The NIC's PHC itself, for a socket whose launch clock maps it (set_phc_clock()) and may give no reading: read
     /// once at the start of a tick whose launch clock gave none, so such frames go the window's untimed lead past it
-    /// rather than refused (net::LaunchStamper::stamp()). None by default. Control thread, before ticking.
+    /// rather than refused (net::launch::Stamper::stamp()). None by default. Control thread, before ticking.
     void set_nic_phc_clock(statusbar::net::ClockFn phc) noexcept { nic_phc_clock_ = std::move(phc); }
     /// Redirect groups' frames tagged with `vid` (an SR class VID) as well as untagged ones, or untagged
     /// only (nullopt), from the next tick. Control thread; a TCAM too small for it: rules_status().
